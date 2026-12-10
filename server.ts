@@ -22,8 +22,13 @@ interface ServerState {
     predictionTarget: "images" | "web" | "maps";
     predictionDelay: number;
     predictionStyle: "google_wait" | "stealth_black" | "google_images_wait";
+    wordSource: "internal" | "inject";
   };
+  injectEntry: SearchEntry | null;
 }
+
+const INJECT_SELECTION_URL = "https://11z.co/_w/18088/selection";
+let lastInjectFetchTime = 0;
 
 const state: ServerState = {
   searches: [],
@@ -35,7 +40,9 @@ const state: ServerState = {
     predictionTarget: "images",
     predictionDelay: 0,
     predictionStyle: "google_wait",
+    wordSource: "internal",
   },
+  injectEntry: null,
 };
 
 // SSE clients for real-time live push
@@ -50,6 +57,70 @@ function notifyClients(eventType: string, data: any) {
       // client disconnected
     }
   });
+}
+
+function getPublicSnapshot() {
+  if (state.config.wordSource === "inject") {
+    return {
+      searches: state.searches,
+      currentLiveQuery: {},
+      latest: state.injectEntry,
+      config: state.config,
+    };
+  }
+  return {
+    searches: state.searches,
+    currentLiveQuery: state.currentLiveQuery,
+    latest: state.searches[0] || null,
+    config: state.config,
+  };
+}
+
+async function refreshInjectEntry(forceFetch = false, broadcastOnChange = true) {
+  const now = Date.now();
+  if (!forceFetch && state.injectEntry && now - lastInjectFetchTime < 1200) {
+    return state.injectEntry;
+  }
+
+  lastInjectFetchTime = now;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const extRes = await fetch(INJECT_SELECTION_URL, {
+      headers: {
+        Accept: "application/json",
+        "Cache-Control": "no-cache",
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!extRes.ok) return state.injectEntry;
+
+    const data = await extRes.json();
+    const rawValue = typeof data?.value === "string" ? data.value.trim() : "";
+    if (!rawValue) return state.injectEntry;
+
+    const changed = !state.injectEntry || state.injectEntry.query !== rawValue;
+    if (changed) {
+      state.injectEntry = {
+        id: "inject-" + Math.random().toString(36).substring(2, 7) + Date.now().toString(36),
+        query: rawValue,
+        timestamp: Date.now(),
+        sessionId: "default",
+        device: "Inject",
+        isLiveTyping: false,
+      };
+      if (broadcastOnChange && state.config.wordSource === "inject") {
+        notifyClients("newSearch", state.injectEntry);
+      }
+    }
+  } catch {
+    // Ignore transient network errors from Inject endpoint
+  }
+
+  return state.injectEntry;
 }
 
 async function startServer() {
@@ -79,14 +150,12 @@ async function startServer() {
     }
   });
 
-  // Get current searches & live state
-  app.get("/api/searches", (req: Request, res: Response) => {
-    res.json({
-      searches: state.searches,
-      currentLiveQuery: state.currentLiveQuery,
-      latest: state.searches[0] || null,
-      config: state.config,
-    });
+  // Get current searches & live state (honors wordSource: internal vs inject)
+  app.get("/api/searches", async (req: Request, res: Response) => {
+    if (state.config.wordSource === "inject") {
+      await refreshInjectEntry(req.query.refresh === "1", true);
+    }
+    res.json(getPublicSnapshot());
   });
 
   // Record a search (or live keystroke)
@@ -104,11 +173,21 @@ async function startServer() {
         query: cleanQuery,
         timestamp: Date.now(),
       };
-      notifyClients("liveTyping", {
-        sessionId,
-        query: cleanQuery,
-        timestamp: Date.now(),
-      });
+
+      // If spectator starts typing in fake Google or #wiki while Inject is selected, auto-switch to internal
+      if (cleanQuery && state.config.wordSource === "inject") {
+        state.config.wordSource = "internal";
+        notifyClients("configUpdate", state.config);
+        notifyClients("snapshot", getPublicSnapshot());
+      }
+
+      if (state.config.wordSource === "internal") {
+        notifyClients("liveTyping", {
+          sessionId,
+          query: cleanQuery,
+          timestamp: Date.now(),
+        });
+      }
       return res.json({ success: true, isLive: true });
     }
 
@@ -131,8 +210,16 @@ async function startServer() {
     // Clear live typing for this session
     delete state.currentLiveQuery[sessionId];
 
+    // If spectator performs a search in fake Google or #wiki while Inject is selected, auto-switch to internal
+    if (cleanQuery && state.config.wordSource === "inject") {
+      state.config.wordSource = "internal";
+      notifyClients("configUpdate", state.config);
+    }
+
     // Real-time broadcast
-    notifyClients("newSearch", newEntry);
+    if (state.config.wordSource === "internal") {
+      notifyClients("newSearch", newEntry);
+    }
 
     res.json({
       success: true,
@@ -142,21 +229,18 @@ async function startServer() {
   });
 
   // SSE Stream for Instant Real-Time Peek
-  app.get("/api/searches/stream", (req: Request, res: Response) => {
+  app.get("/api/searches/stream", async (req: Request, res: Response) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
 
+    if (state.config.wordSource === "inject" && !state.injectEntry) {
+      await refreshInjectEntry(true, false);
+    }
+
     // Send initial snapshot
-    res.write(
-      `event: snapshot\ndata: ${JSON.stringify({
-        searches: state.searches,
-        currentLiveQuery: state.currentLiveQuery,
-        latest: state.searches[0] || null,
-        config: state.config,
-      })}\n\n`
-    );
+    res.write(`event: snapshot\ndata: ${JSON.stringify(getPublicSnapshot())}\n\n`);
 
     sseClients.push(res);
 
@@ -181,8 +265,8 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  // Configuration update
-  app.post("/api/config", (req: Request, res: Response) => {
+  // Configuration update (including wordSource: internal vs inject)
+  app.post("/api/config", async (req: Request, res: Response) => {
     const {
       redirectDomain,
       theme,
@@ -190,6 +274,7 @@ async function startServer() {
       predictionTarget,
       predictionDelay,
       predictionStyle,
+      wordSource,
     } = req.body;
     if (redirectDomain) state.config.redirectDomain = redirectDomain;
     if (theme) state.config.theme = theme;
@@ -197,10 +282,25 @@ async function startServer() {
     if (predictionTarget) state.config.predictionTarget = predictionTarget;
     if (typeof predictionDelay === "number") state.config.predictionDelay = predictionDelay;
     if (predictionStyle) state.config.predictionStyle = predictionStyle;
+    if (wordSource === "internal" || wordSource === "inject") {
+      state.config.wordSource = wordSource;
+    }
+
+    if (state.config.wordSource === "inject") {
+      await refreshInjectEntry(true, false);
+    }
 
     notifyClients("configUpdate", state.config);
-    res.json({ success: true, config: state.config });
+    notifyClients("snapshot", getPublicSnapshot());
+    res.json({ success: true, config: state.config, snapshot: getPublicSnapshot() });
   });
+
+  // Background Inject poller when Inject source is active & clients are listening
+  setInterval(() => {
+    if (state.config.wordSource === "inject" && sseClients.length > 0) {
+      refreshInjectEntry(true, true);
+    }
+  }, 2500);
 
   // Wikipedia Summary & Images Proxy for the spectator article page
   app.get("/api/wiki-summary", async (req: Request, res: Response) => {
