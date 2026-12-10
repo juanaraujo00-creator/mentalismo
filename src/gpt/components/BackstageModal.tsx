@@ -68,8 +68,9 @@ export function BackstageModal({
                 <strong>Palavra local (Digitação Mascarada):</strong> digite a palavra-chave (ex:{' '}
                 <span className="font-mono">cavalo</span>) direto na caixa do chat. Cada letra
                 digitada revela 1 caractere do texto disfarçado. Ao pressionar{' '}
-                <strong>espaço</strong>, a palavra-chave é finalizada e a digitação mascarada
-                continua normalmente sem exibir o espaço. Essa palavra vale apenas aqui e não
+                <strong>espaço</strong>, o espaço segue 1 caractere mascarado (sem digitar espaço
+                visível) e, a partir dali, você digita livremente em tempo real o tema desejado
+                (palavras, músicas, filmes, animais ou países). Essa palavra vale apenas aqui e não
                 altera os outros modos.
               </li>
               <li>
