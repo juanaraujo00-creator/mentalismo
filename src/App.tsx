@@ -155,6 +155,40 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const manifest = document.getElementById("app-manifest");
+    const appleIcon = document.getElementById("app-apple-icon");
+    const appleTitle = document.getElementById("app-apple-title");
+    const appleStatus = document.getElementById("app-apple-status");
+    const themeColor = document.getElementById("app-theme-color");
+    const favicon = document.getElementById("app-favicon");
+
+    if (currentView === "gpt") {
+      document.title = "ChatGPT";
+      manifest?.setAttribute("href", "/manifest-gpt.json");
+      appleIcon?.setAttribute("href", "/apple-touch-icon-gpt.png");
+      appleTitle?.setAttribute("content", "ChatGPT");
+      appleStatus?.setAttribute("content", "black-translucent");
+      themeColor?.setAttribute("content", "#212121");
+      favicon?.setAttribute("href", "/pwa-gpt-192.png");
+    } else if (currentView === "desenho") {
+      document.title = "SketchPad";
+      manifest?.setAttribute("href", "/manifest-desenho.json");
+      appleIcon?.setAttribute("href", "/apple-touch-icon-desenho.png");
+      appleTitle?.setAttribute("content", "SketchPad");
+      appleStatus?.setAttribute("content", "default");
+      themeColor?.setAttribute("content", "#ffffff");
+      favicon?.setAttribute("href", "/pwa-desenho-192.png");
+    } else {
+      manifest?.setAttribute("href", "/manifest.json");
+      appleIcon?.setAttribute("href", "/apple-touch-icon.png");
+      appleTitle?.setAttribute("content", "Google");
+      appleStatus?.setAttribute("content", "default");
+      themeColor?.setAttribute("content", "#ffffff");
+      favicon?.setAttribute("href", "https://www.google.com/favicon.ico");
+    }
+  }, [currentView]);
+
   const handleOpenMagician = () => {
     try {
       window.history.pushState(null, "", "/p");
