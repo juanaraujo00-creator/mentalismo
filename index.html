@@ -1,19 +1,63 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>Google</title>
-    <link rel="icon" href="https://www.google.com/favicon.ico" type="image/x-icon" />
     <meta name="description" content="Pesquise no Google o que você procura." />
-    <meta name="theme-color" content="#ffffff" />
-    <link rel="manifest" href="/manifest.json" />
+    <meta id="app-theme-color" name="theme-color" content="#ffffff" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta id="app-apple-status" name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta id="app-apple-title" name="apple-mobile-web-app-title" content="Google" />
+    <link id="app-apple-icon" rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link id="app-favicon" rel="icon" href="https://www.google.com/favicon.ico" type="image/x-icon" />
+    <link id="app-manifest" rel="manifest" href="/manifest.json" />
     <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').catch(() => {});
-        });
-      }
+      (function () {
+        var path = window.location.pathname.toLowerCase();
+        var hash = window.location.hash.toLowerCase();
+        var search = window.location.search.toLowerCase();
+        var isGpt =
+          path === '/g' ||
+          path.indexOf('/g/') === 0 ||
+          path === '/gpt' ||
+          hash === '#gpt' ||
+          hash === '#g' ||
+          search.indexOf('mode=gpt') !== -1 ||
+          search.indexOf('mode=g') !== -1;
+        var isDesenho =
+          path.indexOf('/desenho') !== -1 ||
+          hash === '#desenho' ||
+          hash === '#drawing' ||
+          hash === '#paint' ||
+          search.indexOf('mode=desenho') !== -1;
+
+        var manifest = document.getElementById('app-manifest');
+        var appleIcon = document.getElementById('app-apple-icon');
+        var appleTitle = document.getElementById('app-apple-title');
+        var appleStatus = document.getElementById('app-apple-status');
+        var themeColor = document.getElementById('app-theme-color');
+        var favicon = document.getElementById('app-favicon');
+
+        if (isGpt) {
+          document.title = 'ChatGPT';
+          if (manifest) manifest.setAttribute('href', '/manifest-gpt.json');
+          if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon-gpt.png');
+          if (appleTitle) appleTitle.setAttribute('content', 'ChatGPT');
+          if (appleStatus) appleStatus.setAttribute('content', 'black-translucent');
+          if (themeColor) themeColor.setAttribute('content', '#212121');
+          if (favicon) favicon.setAttribute('href', '/pwa-gpt-192.png');
+        } else if (isDesenho) {
+          document.title = 'SketchPad';
+          if (manifest) manifest.setAttribute('href', '/manifest-desenho.json');
+          if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon-desenho.png');
+          if (appleTitle) appleTitle.setAttribute('content', 'SketchPad');
+          if (appleStatus) appleStatus.setAttribute('content', 'default');
+          if (themeColor) themeColor.setAttribute('content', '#ffffff');
+          if (favicon) favicon.setAttribute('href', '/pwa-desenho-192.png');
+        }
+      })();
     </script>
   </head>
   <body>
@@ -21,4 +65,3 @@
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

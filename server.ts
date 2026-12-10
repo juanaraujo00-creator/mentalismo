@@ -415,7 +415,31 @@ async function startServer() {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     app.get("*", (req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, "index.html"));
+      const indexPath = path.join(distPath, "index.html");
+      const reqPath = req.path.toLowerCase();
+      if ((reqPath === "/g" || reqPath.startsWith("/g/") || reqPath === "/gpt" || reqPath.includes("/desenho")) && fs.existsSync(indexPath)) {
+        try {
+          let html = fs.readFileSync(indexPath, "utf8");
+          if (reqPath === "/g" || reqPath.startsWith("/g/") || reqPath === "/gpt") {
+            html = html
+              .replace('href="/manifest.json"', 'href="/manifest-gpt.json"')
+              .replace('href="/apple-touch-icon.png"', 'href="/apple-touch-icon-gpt.png"')
+              .replace('content="Google"', 'content="ChatGPT"')
+              .replace("<title>Google</title>", "<title>ChatGPT</title>");
+          } else if (reqPath.includes("/desenho")) {
+            html = html
+              .replace('href="/manifest.json"', 'href="/manifest-desenho.json"')
+              .replace('href="/apple-touch-icon.png"', 'href="/apple-touch-icon-desenho.png"')
+              .replace('content="Google"', 'content="SketchPad"')
+              .replace("<title>Google</title>", "<title>SketchPad</title>");
+          }
+          res.setHeader("Content-Type", "text/html");
+          return res.send(html);
+        } catch {
+          // fallback to sendFile below
+        }
+      }
+      res.sendFile(indexPath);
     });
   }
 
