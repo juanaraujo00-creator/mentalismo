@@ -205,6 +205,21 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     const connectSSE = () => {
       try {
         eventSource = new EventSource("/api/searches/stream");
+        eventSource.addEventListener("snapshot", (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (isCancelled) return;
+            if (data.latest && data.latest.query && data.latest.query.trim()) {
+              const incoming = data.latest.query.trim();
+              setSecretWord((prev) => {
+                if (prev !== incoming) {
+                  setCurrentStep(0);
+                }
+                return incoming;
+              });
+            }
+          } catch {}
+        });
         eventSource.addEventListener("newSearch", (e) => {
           try {
             const newEntry: SearchEntry = JSON.parse(e.data);

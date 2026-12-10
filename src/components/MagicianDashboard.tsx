@@ -40,6 +40,7 @@ import {
   PenTool,
   BookOpen,
   Download,
+  MessageSquare,
 } from "lucide-react";
 
 interface MagicianDashboardProps {
@@ -66,6 +67,8 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const [testSearchInput, setTestSearchInput] = useState("");
   const [lastSpeechId, setLastSpeechId] = useState("");
   const [lastNotifiedId, setLastNotifiedId] = useState("");
+  const [wordSource, setWordSource] = useState<"internal" | "inject">("internal");
+  const [isUpdatingSource, setIsUpdatingSource] = useState(false);
 
   const spectatorUrl = getPublicAppUrl(`?s=${activeSession}`);
   const predictionUrl = getPublicAppUrl(`?s=${activeSession}#previsao`);
@@ -96,9 +99,21 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             const data = JSON.parse(e.data);
             setSearches(data.searches || []);
             setLatestSearch(data.latest || null);
+            if (data.config?.wordSource) {
+              setWordSource(data.config.wordSource);
+            }
           } catch (err) {
             console.error("SSE snapshot parse error", err);
           }
+        });
+
+        eventSource.addEventListener("configUpdate", (e) => {
+          try {
+            const cfg = JSON.parse(e.data);
+            if (cfg?.wordSource) {
+              setWordSource(cfg.wordSource);
+            }
+          } catch {}
         });
 
         eventSource.addEventListener("liveTyping", (e) => {
@@ -167,12 +182,17 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           const data = await res.json();
           setSearches(data.searches || []);
           setLatestSearch(data.latest || null);
+          if (data.config?.wordSource) {
+            setWordSource(data.config.wordSource);
+          }
           if (data.currentLiveQuery && data.currentLiveQuery[activeSession]) {
             setLiveTyping({
               sessionId: activeSession,
               query: data.currentLiveQuery[activeSession].query,
               timestamp: data.currentLiveQuery[activeSession].timestamp,
             });
+          } else {
+            setLiveTyping(null);
           }
           setIsConnected(true);
         }
@@ -255,6 +275,44 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
 
   const handleVoiceTest = () => {
     speakSecretText(latestSearch?.query ? `Pesquisa: ${latestSearch.query}` : "Sistema de voz do mágico ativo.");
+  };
+
+  const handleChangeWordSource = async (nextSource: "internal" | "inject") => {
+    if (isUpdatingSource) return;
+    setWordSource(nextSource);
+    setIsUpdatingSource(true);
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wordSource: nextSource }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.snapshot) {
+          setLatestSearch(data.snapshot.latest || null);
+          setLiveTyping(null);
+        }
+      }
+    } catch (err) {
+      console.error("Error updating word source", err);
+    } finally {
+      setIsUpdatingSource(false);
+    }
+  };
+
+  const handleRefreshInject = async () => {
+    setIsUpdatingSource(true);
+    try {
+      const res = await fetch("/api/searches?refresh=1");
+      if (res.ok) {
+        const data = await res.json();
+        setLatestSearch(data.latest || null);
+      }
+    } catch {}
+    finally {
+      setIsUpdatingSource(false);
+    }
   };
 
   return (
@@ -396,6 +454,18 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               <span>📚 Acrônimo</span>
             </a>
 
+            {/* GPT Mode Button */}
+            <a
+              href={`/g?s=${activeSession}`}
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 hover:text-white text-xs font-semibold rounded-xl border border-slate-700 flex items-center gap-1.5 shadow-xs transition active:scale-95"
+              title="Abrir Modo GPT (/g)"
+            >
+              <MessageSquare size={15} className="text-emerald-400" />
+              <span>💬 GPT</span>
+            </a>
+
             {/* Direct Download ZIP Button */}
             <a
               href="/api/download-zip"
@@ -501,6 +571,65 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               <Send size={13} />
             </button>
           </form>
+        </div>
+      </div>
+
+      {/* Word Source Selector Bar (Global: Busca Interna vs Inject) */}
+      <div className="border-b border-slate-800/80 bg-slate-900/30 px-4 py-2">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Origem da palavra:
+            </span>
+            <div className="inline-flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => handleChangeWordSource("internal")}
+                disabled={isUpdatingSource}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                  wordSource === "internal"
+                    ? "bg-emerald-600 text-white shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+                title="Usar a palavra digitada no campo de pesquisa do Google/Wikipédia falso"
+              >
+                <Globe size={13} />
+                <span>Busca Interna</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeWordSource("inject")}
+                disabled={isUpdatingSource}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                  wordSource === "inject"
+                    ? "bg-purple-600 text-white shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+                title="Pegar automaticamente a palavra do campo 'value' do app Inject"
+              >
+                <Zap size={13} />
+                <span>Inject</span>
+              </button>
+            </div>
+
+            {wordSource === "inject" && (
+              <button
+                type="button"
+                onClick={handleRefreshInject}
+                disabled={isUpdatingSource}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-purple-300 border border-slate-700 transition active:scale-95"
+                title="Atualizar agora do Inject"
+              >
+                <RefreshCw size={13} className={isUpdatingSource ? "animate-spin" : ""} />
+              </button>
+            )}
+          </div>
+
+          <span className="text-[11px] text-slate-500">
+            {wordSource === "inject"
+              ? "Lendo em tempo real do Inject (11z.co/_w/18088)"
+              : "Lendo do campo de pesquisa falso (Google / Wikipédia)"}
+          </span>
         </div>
       </div>
 

@@ -139,6 +139,20 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
           if (!isCancelled) setIsConnected(true);
         };
 
+        eventSource.addEventListener("snapshot", (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (isCancelled) return;
+            setLatestSearch(data.latest || null);
+            const liveForSession = data.currentLiveQuery?.[sessionId];
+            setLiveTyping(
+              liveForSession
+                ? { sessionId, query: liveForSession.query, timestamp: liveForSession.timestamp }
+                : null
+            );
+          } catch {}
+        });
+
         eventSource.addEventListener("newSearch", (e) => {
           try {
             const newEntry: SearchEntry = JSON.parse(e.data);
@@ -206,14 +220,17 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
         const res = await fetch("/api/searches");
         if (res.ok) {
           const data = await res.json();
-          if (data.latest) {
-            setLatestSearch((prev) => {
-              if (!prev || prev.id !== data.latest.id) {
-                setHasNewQueryAlert(true);
-                return data.latest;
-              }
-              return prev;
-            });
+          setLatestSearch((prev) => {
+            if (!data.latest) return null;
+            if (!prev || prev.id !== data.latest.id || prev.query !== data.latest.query) {
+              setHasNewQueryAlert(true);
+              return data.latest;
+            }
+            return prev;
+          });
+          const liveForSession = data.currentLiveQuery?.[sessionId];
+          if (!liveForSession) {
+            setLiveTyping(null);
           }
         }
       } catch {}
