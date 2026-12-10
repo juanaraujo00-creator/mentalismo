@@ -20,8 +20,9 @@ export interface MagicConfig {
   predictionTarget?: "images" | "web" | "maps";
   predictionDelay?: number;
   predictionStyle?: "google_wait" | "stealth_black" | "google_images_wait";
+  wordSource?: "internal" | "inject";
 }
 
 export type MagicianViewMode = "giant" | "calculator" | "notes" | "minimal" | "history" | "config";
 
-export type AppViewMode = "spectator" | "magician" | "prediction" | "wiki" | "desenho" | "acronimo";
+export type AppViewMode = "spectator" | "magician" | "prediction" | "wiki" | "desenho" | "acronimo" | "gpt";

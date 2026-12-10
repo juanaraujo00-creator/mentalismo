@@ -10,11 +10,14 @@ import { MagicianDashboard } from "./components/MagicianDashboard";
 import { PredictionMode } from "./components/PredictionMode";
 import { DrawingPeekApp } from "./components/DrawingPeekApp";
 import { AcronimoMode } from "./components/AcronimoMode";
+import GptMode from "./gpt/gpt";
 import { AppViewMode } from "./types";
 
 export default function App() {
   const [currentView, setCurrentView] = useState<AppViewMode>("spectator");
   const [sessionId, setSessionId] = useState("default");
+  const currentViewRef = React.useRef<AppViewMode>("spectator");
+  currentViewRef.current = currentView;
 
   useEffect(() => {
     // Check initial route / hash / query params and domain
@@ -93,10 +96,24 @@ export default function App() {
         pathname.startsWith("/w/") ||
         pathname.includes("/wiki");
 
+      const isGptParam =
+        hash === "#gpt" ||
+        hash === "#g" ||
+        params.get("mode") === "gpt" ||
+        params.get("mode") === "g" ||
+        params.get("gpt") === "1" ||
+        params.get("g") === "1" ||
+        pathname === "/g" ||
+        pathname.startsWith("/g/") ||
+        pathname === "/gpt" ||
+        pathname.startsWith("/gpt/");
+
       const session = params.get("s") || params.get("session") || "default";
       setSessionId(session);
 
-      if (isMagicianParam) {
+      if (isGptParam) {
+        setCurrentView("gpt");
+      } else if (isMagicianParam) {
         setCurrentView("magician");
       } else if (isAcronimoParam) {
         setCurrentView("acronimo");
@@ -120,8 +137,9 @@ export default function App() {
     window.addEventListener("hashchange", checkRoute);
     window.addEventListener("popstate", checkRoute);
 
-    // Keyboard shortcut for magician: Alt + M or Ctrl + Shift + M
+    // Keyboard shortcut for magician: Alt + M or Ctrl + Shift + M (skip in gpt mode so its own backstage panel opens)
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (currentViewRef.current === "gpt") return;
       if ((e.altKey && e.key.toLowerCase() === "m") || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "m")) {
         e.preventDefault();
         setCurrentView((prev) => (prev === "spectator" ? "magician" : "spectator"));
@@ -172,6 +190,15 @@ export default function App() {
     }
     setCurrentView("wiki");
   };
+
+  if (currentView === "gpt") {
+    return (
+      <GptMode
+        sessionId={sessionId}
+        onOpenMagician={handleOpenMagician}
+      />
+    );
+  }
 
   if (currentView === "magician") {
     return <MagicianDashboard onSwitchToSpectator={handleSwitchToSpectator} />;
