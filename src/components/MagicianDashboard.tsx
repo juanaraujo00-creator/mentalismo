@@ -432,11 +432,11 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
 
             {/* Drawing Peek App Button */}
             <a
-              href={getPublicAppUrl(`?s=${activeSession}#desenho`)}
+              href={`/desenho?s=${activeSession}`}
               target="_blank"
               rel="noreferrer"
               className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 hover:text-white text-xs font-semibold rounded-xl border border-slate-700 flex items-center gap-1.5 shadow-xs transition active:scale-95"
-              title="Abrir App de Desenho / Sketchpad para Peek Secreto (#desenho)"
+              title="Abrir App de Desenho / Sketchpad para Peek Secreto (/desenho)"
             >
               <PenTool size={15} className="text-indigo-400" />
               <span>🎨 Desenho</span>

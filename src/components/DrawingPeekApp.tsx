@@ -12,6 +12,7 @@ import {
   Type,
   X,
 } from "lucide-react";
+import { PWAInstallButton } from "./PWAInstallButton";
 
 interface DrawingPeekAppProps {
   sessionId?: string;
@@ -633,6 +634,9 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
               </>
             )}
           </button>
+
+          {/* Install PWA Button (hidden automatically once installed in standalone) */}
+          <PWAInstallButton appName="SketchPad" variant="compact" />
 
           {/* Discreet connection indicator */}
           <div
