@@ -1,0 +1,381 @@
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  generateInitialList,
+  getExactAsciiLetterAt,
+  pickForcedWords,
+  pickNormalWords,
+} from '../data/wordBanks';
+import { AdvanceMode, ListCategory } from '../types/magic';
+
+interface WordRowProps {
+  index: number;
+  word: string;
+  setRef: (index: number, el: HTMLLIElement | null) => void;
+}
+
+const WordRow = memo(function WordRow({ index, word, setRef }: WordRowProps) {
+  return (
+    <li
+      ref={(el) => setRef(index, el)}
+      className="flex items-baseline gap-3 py-1.5 leading-relaxed text-[15px] md:text-[16px] text-neutral-800 dark:text-[#ececec] select-text"
+    >
+      <span className="font-mono-nums text-xs md:text-[13px] text-neutral-400 dark:text-neutral-500 w-10 shrink-0 text-right select-none">
+        {index + 1}.
+      </span>
+      <span className="font-normal tracking-[-0.005em]">{word}</span>
+    </li>
+  );
+});
+
+interface ForcedWordListProps {
+  count: number;
+  category: ListCategory;
+  introText: string;
+  forceKeyword: string;
+  letterPosition: number;
+  dwellMs: number;
+  advanceMode: AdvanceMode;
+  showDiscreetCue: boolean;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  manualAdvanceTrigger: number;
+  onStepChange?: (stepIndex: number, totalSteps: number) => void;
+}
+
+export function ForcedWordList({
+  count,
+  category,
+  introText,
+  forceKeyword,
+  letterPosition,
+  dwellMs,
+  advanceMode,
+  showDiscreetCue,
+  scrollContainerRef,
+  manualAdvanceTrigger,
+  onStepChange,
+}: ForcedWordListProps) {
+  const [items, setItems] = useState<string[]>(() => generateInitialList(category, count));
+  const [streamedCount, setStreamedCount] = useState<number>(0);
+  const [isThinking, setIsThinking] = useState<boolean>(true);
+  const [displayStep, setDisplayStep] = useState<number>(-1);
+
+  const itemsRef = useRef<string[]>(items);
+  itemsRef.current = items;
+
+  const streamedCountRef = useRef<number>(streamedCount);
+  streamedCountRef.current = streamedCount;
+
+  const rowRefs = useRef<(HTMLLIElement | null)[]>([]);
+  const setRowRef = useCallback((index: number, el: HTMLLIElement | null) => {
+    rowRefs.current[index] = el;
+  }, []);
+
+  const engineRef = useRef({
+    stepIndex: -1,
+    hasStartedScrolling: false,
+    stopCommitted: false,
+    lastStopScrollTop: 0,
+    initialScrollTop: 0,
+    isTouching: false,
+    hasRestoredAfterFinish: false,
+    dwellTimer: null as ReturnType<typeof setTimeout> | null,
+    lastManualTrigger: manualAdvanceTrigger,
+  });
+
+  // Initial realistic AI streaming sequence (~1.1s total)
+  useEffect(() => {
+    let cancelled = false;
+    setIsThinking(true);
+    setStreamedCount(0);
+
+    const startTimeout = setTimeout(() => {
+      if (cancelled) return;
+      setIsThinking(false);
+
+      const batchSize = count <= 150 ? 12 : 42;
+      const interval = setInterval(() => {
+        if (cancelled) {
+          clearInterval(interval);
+          return;
+        }
+        setStreamedCount((prev) => {
+          const next = Math.min(count, prev + batchSize);
+          if (next >= count) {
+            clearInterval(interval);
+          }
+          return next;
+        });
+      }, 24);
+    }, 340);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(startTimeout);
+    };
+  }, [count]);
+
+  // Manual advance trigger from discreet magician control
+  useEffect(() => {
+    if (manualAdvanceTrigger === engineRef.current.lastManualTrigger) return;
+    engineRef.current.lastManualTrigger = manualAdvanceTrigger;
+    if (!forceKeyword) return;
+
+    const eng = engineRef.current;
+    const container = scrollContainerRef.current;
+    if (eng.stepIndex < forceKeyword.length) {
+      eng.stopCommitted = true;
+      eng.hasStartedScrolling = true;
+      eng.lastStopScrollTop = container ? container.scrollTop : 0;
+    }
+  }, [manualAdvanceTrigger, forceKeyword, scrollContainerRef]);
+
+  // Binary search visible row range inside scroll container
+  const getVisibleRange = useCallback((): { first: number; last: number } => {
+    const container = scrollContainerRef.current;
+    const maxLen = Math.min(streamedCountRef.current, itemsRef.current.length);
+    if (!container || maxLen === 0) return { first: 0, last: 0 };
+
+    const cRect = container.getBoundingClientRect();
+    const cTop = cRect.top;
+    const cBottom = cRect.bottom;
+
+    // Binary search for first visible row (bottom > cTop)
+    let lo = 0;
+    let hi = maxLen - 1;
+    let first = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const el = rowRefs.current[mid];
+      if (!el) {
+        hi = mid - 1;
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.bottom > cTop) {
+        first = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+
+    // Scan forward for last visible row (top < cBottom)
+    let last = first;
+    while (last + 1 < maxLen) {
+      const el = rowRefs.current[last + 1];
+      if (!el) break;
+      const r = el.getBoundingClientRect();
+      if (r.top < cBottom) {
+        last++;
+      } else {
+        break;
+      }
+    }
+
+    return { first, last };
+  }, [scrollContainerRef]);
+
+  // Populate a window [startIdx, endIdx] with words matching targetLetter (or normal if null)
+  const enforceWindow = useCallback(
+    (startIdx: number, endIdx: number, targetLetter: string | null, forceAllInWindow: boolean) => {
+      const current = itemsRef.current;
+      const len = current.length;
+      const clampedStart = Math.max(0, startIdx);
+      const clampedEnd = Math.min(len - 1, endIdx);
+      if (clampedEnd < clampedStart) return;
+
+      const indicesToUpdate: number[] = [];
+      const avoid = new Set<string>();
+
+      for (let i = Math.max(0, clampedStart - 6); i <= Math.min(len - 1, clampedEnd + 6); i++) {
+        avoid.add(current[i].toLowerCase());
+      }
+
+      for (let i = clampedStart; i <= clampedEnd; i++) {
+        if (targetLetter) {
+          const existingChar = getExactAsciiLetterAt(current[i], letterPosition);
+          if (existingChar !== targetLetter) {
+            indicesToUpdate.push(i);
+          }
+        } else if (forceAllInWindow) {
+          indicesToUpdate.push(i);
+        }
+      }
+
+      if (indicesToUpdate.length === 0) return;
+
+      const replacements = targetLetter
+        ? pickForcedWords(category, targetLetter, letterPosition, indicesToUpdate.length, avoid)
+        : pickNormalWords(category, indicesToUpdate.length, avoid);
+
+      const next = [...current];
+      indicesToUpdate.forEach((rowIdx, idx) => {
+        next[rowIdx] = replacements[idx];
+      });
+      itemsRef.current = next;
+      setItems(next);
+    },
+    [category, letterPosition]
+  );
+
+  // Attach scroll & touch/pointer listeners to container
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || !forceKeyword) return;
+
+    const eng = engineRef.current;
+    eng.initialScrollTop = container.scrollTop;
+
+    const handlePointerDown = () => {
+      eng.isTouching = true;
+      if (eng.dwellTimer) {
+        clearTimeout(eng.dwellTimer);
+        eng.dwellTimer = null;
+      }
+    };
+
+    const scheduleDwellCheck = () => {
+      if (eng.dwellTimer) clearTimeout(eng.dwellTimer);
+      eng.dwellTimer = setTimeout(() => {
+        if (eng.isTouching) return;
+        if (!eng.hasStartedScrolling) return;
+        if (eng.stepIndex >= forceKeyword.length) return;
+
+        if (eng.stepIndex >= 0) {
+          // Safety-net ensure visible viewport rows match current target letter
+          const { first, last } = getVisibleRange();
+          const targetChar = forceKeyword[eng.stepIndex];
+          enforceWindow(first - 4, last + 4, targetChar, false);
+        }
+
+        // Demo scroll (-1) always commits after dwellMs; forced steps respect advanceMode
+        if (eng.stepIndex === -1 || advanceMode === 'auto') {
+          eng.stopCommitted = true;
+          eng.lastStopScrollTop = container.scrollTop;
+        }
+      }, dwellMs);
+    };
+
+    const handlePointerUp = () => {
+      eng.isTouching = false;
+      scheduleDwellCheck();
+    };
+
+    const handleScroll = () => {
+      if (streamedCountRef.current < Math.min(count, 35)) return;
+
+      if (eng.dwellTimer) {
+        clearTimeout(eng.dwellTimer);
+        eng.dwellTimer = null;
+      }
+
+      const currentScrollTop = container.scrollTop;
+      const { first, last } = getVisibleRange();
+
+      // First scroll is the magician's unforced demonstration scroll (stepIndex === -1)
+      if (!eng.hasStartedScrolling) {
+        if (Math.abs(currentScrollTop - eng.initialScrollTop) >= 45) {
+          eng.hasStartedScrolling = true;
+          setDisplayStep(-1);
+        }
+        scheduleDwellCheck();
+        return;
+      }
+
+      // Check if previous stop was committed and user scrolled >= 85px away
+      if (eng.stopCommitted && Math.abs(currentScrollTop - eng.lastStopScrollTop) >= 85) {
+        eng.stepIndex += 1;
+        eng.stopCommitted = false;
+        setDisplayStep(eng.stepIndex);
+        onStepChange?.(eng.stepIndex, forceKeyword.length);
+
+        if (eng.stepIndex < forceKeyword.length) {
+          const nextChar = forceKeyword[eng.stepIndex];
+          enforceWindow(first - 24, last + 30, nextChar, false);
+        } else if (!eng.hasRestoredAfterFinish) {
+          // All letters complete — restore full list natural randomness
+          eng.hasRestoredAfterFinish = true;
+          const fresh = generateInitialList(category, count);
+          itemsRef.current = fresh;
+          setItems(fresh);
+          return;
+        }
+      }
+
+      // Keep offscreen lookahead buffer stocked for current active forced step
+      if (eng.stepIndex >= 0 && eng.stepIndex < forceKeyword.length) {
+        const targetChar = forceKeyword[eng.stepIndex];
+        enforceWindow(first - 18, last + 26, targetChar, false);
+      }
+
+      scheduleDwellCheck();
+    };
+
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    container.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    container.addEventListener('pointerup', handlePointerUp, { passive: true });
+    container.addEventListener('pointercancel', handlePointerUp, { passive: true });
+
+    return () => {
+      container.removeEventListener('scroll', handleScroll);
+      container.removeEventListener('pointerdown', handlePointerDown);
+      container.removeEventListener('pointerup', handlePointerUp);
+      container.removeEventListener('pointercancel', handlePointerUp);
+      if (eng.dwellTimer) clearTimeout(eng.dwellTimer);
+    };
+  }, [
+    scrollContainerRef,
+    forceKeyword,
+    category,
+    dwellMs,
+    advanceMode,
+    count,
+    getVisibleRange,
+    enforceWindow,
+    onStepChange,
+  ]);
+
+  const visibleSlice = items.slice(0, streamedCount);
+
+  return (
+    <div className="space-y-3">
+      {isThinking ? (
+        <div className="flex items-center gap-2 py-1 text-sm text-neutral-500 dark:text-neutral-400">
+          <span className="inline-block w-2.5 h-2.5 rounded-full bg-neutral-400 dark:bg-neutral-500 animate-pulse" />
+          <span>Gerando lista...</span>
+        </div>
+      ) : (
+        <>
+          <p className="text-[15px] md:text-[16px] leading-relaxed text-neutral-800 dark:text-[#ececec]">
+            {introText}
+          </p>
+
+          <ol className="pt-1 pb-2 divide-y divide-neutral-100/80 dark:divide-white/[0.04]">
+            {visibleSlice.map((word, idx) => (
+              <WordRow key={idx} index={idx} word={word} setRef={setRowRef} />
+            ))}
+          </ol>
+
+          {streamedCount >= count && (
+            <p className="text-[15px] text-neutral-600 dark:text-neutral-400 pt-2">
+              Se quiser que eu filtre por tema, número de sílabas ou ordem alfabética, é só pedir.
+            </p>
+          )}
+        </>
+      )}
+
+      {showDiscreetCue && forceKeyword && (
+        <div
+          aria-hidden="true"
+          className="fixed bottom-3 right-3 z-10 pointer-events-none select-none text-[10px] font-mono-nums text-neutral-400/35 dark:text-neutral-500/30"
+        >
+          {displayStep < 0
+            ? 'demo'
+            : displayStep < forceKeyword.length
+              ? `${displayStep + 1}/${forceKeyword.length}·${forceKeyword[displayStep]}`
+              : 'ok'}
+        </div>
+      )}
+    </div>
+  );
+}
