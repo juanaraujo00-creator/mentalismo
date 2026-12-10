@@ -1409,10 +1409,12 @@ export function parsePromptToListSpec(prompt: string): {
 } {
   const lower = prompt.toLowerCase();
   const isList =
-    /list|palavra|filme|músic|music|anima|país|pais|cidad|aleatóri|aleatori|100|1000|500|200/.test(lower);
+    /list|palavra|filme|cinema|longa|músic|music|canç|canc|hit|anima|bicho|fauna|país|pais|cidad|lugar|destino|aleatóri|aleatori|\d{2,4}/.test(
+      lower
+    );
 
   let count = 1000;
-  const numMatch = lower.match(/\b(\d{2,4})\b/);
+  const numMatch = lower.match(/(?:^|\D)(\d{2,4})(?:\D|$)/);
   if (numMatch) {
     const parsed = parseInt(numMatch[1], 10);
     if (parsed >= 50 && parsed <= 2000) {
