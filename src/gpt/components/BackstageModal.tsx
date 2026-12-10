@@ -1,4 +1,5 @@
 import { Eye, EyeOff, RotateCcw, Sparkles, X } from 'lucide-react';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { normalizeKeyword } from '../data/wordBanks';
 import { AdvanceMode, MagicConfig } from '../types/magic';
 
@@ -315,6 +316,18 @@ export function BackstageModal({
                 }`}
               />
             </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 pt-2 border-t border-neutral-200 dark:border-white/10">
+            <div>
+              <p className="text-sm font-medium text-neutral-900 dark:text-white">
+                Instalar em Tela Cheia
+              </p>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Abrir sem a barra de endereço do navegador
+              </p>
+            </div>
+            <PWAInstallButton appName="ChatGPT" variant="card" />
           </div>
         </div>
 

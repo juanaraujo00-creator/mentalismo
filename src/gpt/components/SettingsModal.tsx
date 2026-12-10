@@ -1,4 +1,5 @@
 import { Moon, Sun, X } from 'lucide-react';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { ThemeMode } from '../types/magic';
 
 interface SettingsModalProps {
@@ -124,6 +125,21 @@ export function SettingsModal({
             >
               Configurar
             </button>
+          </div>
+
+          <div className="h-px bg-neutral-200 dark:bg-white/10" />
+
+          {/* Install PWA in Fullscreen */}
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-neutral-900 dark:text-white">
+                Aplicativo (Tela Cheia)
+              </p>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Instalar na tela inicial sem barra de link
+              </p>
+            </div>
+            <PWAInstallButton appName="ChatGPT" variant="card" />
           </div>
         </div>
       </div>

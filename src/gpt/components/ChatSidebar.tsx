@@ -1,4 +1,5 @@
 import { MessageSquare, PanelLeftClose, PenSquare, Settings, X } from 'lucide-react';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { SimulatedThread } from '../types/magic';
 
 interface ChatSidebarProps {
@@ -113,7 +114,8 @@ export function ChatSidebar({
         </div>
 
         {/* Bottom settings / profile */}
-        <div className="p-2 border-t border-neutral-200/80 dark:border-white/[0.06] shrink-0">
+        <div className="p-2 border-t border-neutral-200/80 dark:border-white/[0.06] shrink-0 space-y-1">
+          <PWAInstallButton appName="ChatGPT" variant="sidebar" />
           <button
             type="button"
             onClick={onOpenSettings}
