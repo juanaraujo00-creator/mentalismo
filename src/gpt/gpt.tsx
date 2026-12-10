@@ -85,7 +85,7 @@ const SIMULATED_THREADS: SimulatedThread[] = [
   },
 ];
 
-type ComposerMode = 'armed' | 'secret_masked' | 'masked_after_space' | 'system_word_real';
+type ComposerMode = 'armed' | 'secret_masked' | 'real_after_space' | 'system_word_real';
 
 interface GptAppProps {
   sessionId?: string;
@@ -150,7 +150,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
   const [inputText, setInputText] = useState<string>('');
   const composerModeRef = useRef<ComposerMode>('armed');
   const secretBufferRef = useRef<string>('');
-  const maskedTotalCountRef = useRef<number>(0);
+  const maskedPrefixRef = useRef<string>('');
 
   // Read-only mirror of the global system word (Busca Interna or Inject)
   // Used ONLY when the first typed character in the fresh prompt is '.'
@@ -320,7 +320,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     setInputText('');
     composerModeRef.current = 'armed';
     secretBufferRef.current = '';
-    maskedTotalCountRef.current = 0;
+    maskedPrefixRef.current = '';
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
@@ -374,45 +374,33 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
       return;
     }
 
-    // Mode 2b: Space was pressed after local secret word -> secretBuffer is locked, continue masked typing
-    if (composerModeRef.current === 'masked_after_space') {
+    // Mode 2b: Space was pressed after local secret word -> secretBuffer is locked, type freely in real time
+    if (composerModeRef.current === 'real_after_space') {
       if (nextVal.length === 0) {
         resetComposer();
         return;
       }
 
-      if (nextVal.length < prevVal.length) {
-        const delCount = prevVal.length - nextVal.length;
-        maskedTotalCountRef.current = Math.max(0, maskedTotalCountRef.current - delCount);
-
-        if (maskedTotalCountRef.current <= secretBufferRef.current.length) {
-          composerModeRef.current = 'secret_masked';
-          secretBufferRef.current = secretBufferRef.current.slice(0, maskedTotalCountRef.current);
-          if (secretBufferRef.current.length === 0) {
-            resetComposer();
-            return;
-          }
-          setInputText(getMaskedChars(secretBufferRef.current.length));
-        } else {
-          setInputText(getMaskedChars(maskedTotalCountRef.current));
-        }
+      if (nextVal.length >= maskedPrefixRef.current.length) {
+        setInputText(nextVal);
         return;
       }
 
-      let addedLen = 0;
-      if (nextVal.startsWith(prevVal)) {
-        addedLen = nextVal.length - prevVal.length;
+      // User backspaced past the masked prefix back into the force word
+      const deletedIntoPrefix = maskedPrefixRef.current.length - nextVal.length;
+      composerModeRef.current = 'secret_masked';
+      maskedPrefixRef.current = '';
+      // First deleted char reverses the Space transition char; any extra deletes trim secretBuffer
+      const extraDeletes = Math.max(0, deletedIntoPrefix - 1);
+      secretBufferRef.current = secretBufferRef.current.slice(
+        0,
+        Math.max(0, secretBufferRef.current.length - extraDeletes)
+      );
+      if (secretBufferRef.current.length === 0) {
+        composerModeRef.current = 'armed';
+        setInputText('');
       } else {
-        let start = 0;
-        while (start < prevVal.length && start < nextVal.length && prevVal[start] === nextVal[start]) {
-          start++;
-        }
-        addedLen = Math.max(0, nextVal.length - start);
-      }
-
-      if (addedLen > 0) {
-        maskedTotalCountRef.current += addedLen;
-        setInputText(getMaskedChars(maskedTotalCountRef.current));
+        setInputText(getMaskedChars(secretBufferRef.current.length));
       }
       return;
     }
@@ -488,14 +476,14 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
       const beforeSpace = added.slice(0, spaceIdx);
       const afterSpace = added.slice(spaceIdx + 1);
       secretBufferRef.current += beforeSpace;
-      // Do not insert a visible space; lock secretBuffer and continue masked typing 1 char at a time
-      maskedTotalCountRef.current = secretBufferRef.current.length + 1 + afterSpace.length;
-      composerModeRef.current = 'masked_after_space';
-      setInputText(getMaskedChars(maskedTotalCountRef.current));
+      // Do not insert a visible space; follow 1 masked character for Space, then switch to real typing
+      const prefix = getMaskedChars(secretBufferRef.current.length + 1);
+      maskedPrefixRef.current = prefix;
+      composerModeRef.current = 'real_after_space';
+      setInputText(prefix + afterSpace);
     } else {
       secretBufferRef.current += added;
-      maskedTotalCountRef.current = secretBufferRef.current.length;
-      setInputText(getMaskedChars(maskedTotalCountRef.current));
+      setInputText(getMaskedChars(secretBufferRef.current.length));
     }
   };
 
@@ -508,10 +496,11 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
       visiblePrompt = inputText.trim();
       if (!visiblePrompt) return;
       rawKeyword = systemWordRef.current.trim() || (await fetchFreshSystemWord()).trim();
-    } else if (
-      isFreshChatReady &&
-      (composerModeRef.current === 'secret_masked' || composerModeRef.current === 'masked_after_space')
-    ) {
+    } else if (isFreshChatReady && composerModeRef.current === 'real_after_space') {
+      const typedAfterPrefix = inputText.slice(maskedPrefixRef.current.length).trim();
+      visiblePrompt = typedAfterPrefix.length > 0 ? inputText.trim() : cover;
+      rawKeyword = secretBufferRef.current.trim();
+    } else if (isFreshChatReady && composerModeRef.current === 'secret_masked') {
       visiblePrompt = cover;
       rawKeyword = secretBufferRef.current.trim();
     } else {
