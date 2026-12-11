@@ -11,6 +11,9 @@ import {
   Undo2,
   Type,
   X,
+  Zap,
+  Globe,
+  RefreshCw,
 } from "lucide-react";
 import { PWAInstallButton } from "./PWAInstallButton";
 
@@ -92,6 +95,8 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
   const [liveTyping, setLiveTyping] = useState<LiveTypingData | null>(null);
   const [hasNewQueryAlert, setHasNewQueryAlert] = useState<boolean>(false);
   const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [wordSource, setWordSource] = useState<"internal" | "inject">("inject");
+  const [isSwitchingSource, setIsSwitchingSource] = useState<boolean>(false);
 
   // Secret triple tap on logo for dashboard
   const logoTapCountRef = useRef<number>(0);
@@ -118,10 +123,20 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
         const res = await fetch("/api/searches");
         if (res.ok) {
           const data = await res.json();
+          if (data.config?.wordSource) {
+            setWordSource(data.config.wordSource);
+          }
           if (data.latest) {
             setLatestSearch(data.latest);
           }
-          if (data.liveTyping) {
+          const liveForSession = data.currentLiveQuery?.[sessionId];
+          if (liveForSession) {
+            setLiveTyping({
+              sessionId,
+              query: liveForSession.query,
+              timestamp: liveForSession.timestamp,
+            });
+          } else if (data.liveTyping) {
             setLiveTyping(data.liveTyping);
           }
         }
@@ -144,6 +159,9 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
           try {
             const data = JSON.parse(e.data);
             if (isCancelled) return;
+            if (data.config?.wordSource) {
+              setWordSource(data.config.wordSource);
+            }
             setLatestSearch(data.latest || null);
             const liveForSession = data.currentLiveQuery?.[sessionId];
             setLiveTyping(
@@ -151,6 +169,15 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
                 ? { sessionId, query: liveForSession.query, timestamp: liveForSession.timestamp }
                 : null
             );
+          } catch {}
+        });
+
+        eventSource.addEventListener("configUpdate", (e) => {
+          try {
+            const cfg = JSON.parse(e.data);
+            if (!isCancelled && cfg?.wordSource) {
+              setWordSource(cfg.wordSource);
+            }
           } catch {}
         });
 
@@ -221,6 +248,9 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
         const res = await fetch("/api/searches");
         if (res.ok) {
           const data = await res.json();
+          if (data.config?.wordSource) {
+            setWordSource(data.config.wordSource);
+          }
           setLatestSearch((prev) => {
             if (!data.latest) return null;
             if (!prev || prev.id !== data.latest.id || prev.query !== data.latest.query) {
@@ -520,6 +550,43 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
     setActions([]);
   };
 
+  // Toggle global word source (Inject <-> Busca Interna) and immediately capture Inject content when switching to Inject
+  const handleToggleWordSource = async () => {
+    if (isSwitchingSource) return;
+    const nextSource: "internal" | "inject" = wordSource === "inject" ? "internal" : "inject";
+    setWordSource(nextSource);
+    setIsSwitchingSource(true);
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wordSource: nextSource }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.config?.wordSource) {
+          setWordSource(data.config.wordSource);
+        }
+        if (data.snapshot) {
+          setLatestSearch(data.snapshot.latest || null);
+          const liveForSession = data.snapshot.currentLiveQuery?.[sessionId];
+          setLiveTyping(
+            liveForSession
+              ? { sessionId, query: liveForSession.query, timestamp: liveForSession.timestamp }
+              : null
+          );
+          if (nextSource === "inject" && data.snapshot.latest?.query) {
+            setHasNewQueryAlert(true);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Error toggling word source in drawing mode", err);
+    } finally {
+      setIsSwitchingSource(false);
+    }
+  };
+
   // Secret Triple Tap to open Magician Dashboard
   const handleSecretTripleTap = () => {
     logoTapCountRef.current += 1;
@@ -583,10 +650,8 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
           </div>
         </div>
 
-        {/* ============================================================ */}
-        {/* SECRET PEEK TOGGLE BUTTON (Discreet & Realistic)             */}
-        {/* ============================================================ */}
-        <div className="flex items-center gap-2">
+        {/* Top Right Controls: Caption + Stroke Size Dots + Install + Status */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
           {/* Direct Caption Button */}
           <button
             type="button"
@@ -597,43 +662,37 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
               setIsTextModalOpen(true);
               setTimeout(() => textInputRef.current?.focus(), 150);
             }}
-            className="flex items-center gap-1 py-1 px-2.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition active:scale-95"
+            className="flex items-center gap-1 py-1 px-2 sm:px-2.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition active:scale-95"
             title="Escrever legenda no desenho"
           >
             <Type size={13} className="text-indigo-600" />
             <span className="text-[11px] font-semibold">+ Legenda</span>
           </button>
 
-          {/* Subtle Secret Trigger Button */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowSecretPeek((prev) => !prev);
-              setHasNewQueryAlert(false);
-            }}
-            className={`flex items-center gap-1.5 py-1 px-2.5 rounded-full text-xs font-medium transition-all active:scale-95 ${
-              showSecretPeek
-                ? "bg-slate-800 text-white shadow-sm ring-2 ring-slate-400/50"
-                : hasNewQueryAlert
-                ? "bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100"
-                : "bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200"
-            }`}
-            title="Alternar anotação / Peek secreto"
-          >
-            {showSecretPeek ? (
-              <>
-                <EyeOff size={14} className="text-rose-300" />
-                <span className="text-[11px]">Ocultar</span>
-              </>
-            ) : (
-              <>
-                <Eye size={14} className={hasNewQueryAlert ? "text-indigo-600" : "text-slate-400"} />
-                <span className="text-[11px]">
-                  {hasNewQueryAlert ? "● Pronto" : "Memo"}
-                </span>
-              </>
-            )}
-          </button>
+          {/* Stroke / Text Size Selector (moved to top-right) */}
+          <div className="flex items-center gap-1">
+            {STROKE_SIZES.map((sizeObj, idx) => (
+              <button
+                key={sizeObj.value}
+                type="button"
+                onClick={() => setStrokeSizeIndex(idx)}
+                className={`w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 ${
+                  strokeSizeIndex === idx
+                    ? "bg-slate-200 text-slate-900 font-bold border border-slate-300"
+                    : "text-slate-400 hover:bg-slate-100"
+                }`}
+                title={`Tamanho: ${sizeObj.label}`}
+              >
+                <div
+                  className="rounded-full bg-slate-800"
+                  style={{
+                    width: Math.min(sizeObj.value + 4, 18),
+                    height: Math.min(sizeObj.value + 4, 18),
+                  }}
+                />
+              </button>
+            ))}
+          </div>
 
           {/* Install PWA Button (hidden automatically once installed in standalone) */}
           <PWAInstallButton appName="SketchPad" variant="compact" />
@@ -651,42 +710,6 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
           </div>
         </div>
       </header>
-
-      {/* ============================================================ */}
-      {/* DISCREET PEEK BANNER (Only visible when toggled by Magician) */}
-      {/* ============================================================ */}
-      {showSecretPeek && (
-        <div
-          onClick={() => setShowSecretPeek(false)}
-          className="bg-slate-900/95 text-white px-4 py-2.5 flex items-center justify-between gap-3 shadow-md border-b border-slate-800 cursor-pointer animate-fade-in z-20 shrink-0"
-        >
-          <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="w-6 h-6 rounded-md bg-indigo-600/80 flex items-center justify-center shrink-0">
-              <Sparkles size={14} className="text-amber-300" />
-            </div>
-            <div className="truncate">
-              {peekQuery ? (
-                <div className="flex items-baseline gap-2">
-                  <span className="text-xs text-slate-400">Pensamento:</span>
-                  <span className="text-base sm:text-lg font-bold text-white tracking-wide">
-                    "{peekQuery}"
-                  </span>
-                </div>
-              ) : (
-                <span className="text-xs text-slate-400 italic">
-                  Aguardando espectador digitar no Google/Wikipédia...
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
-              Toque para ocultar
-            </span>
-          </div>
-        </div>
-      )}
 
       {/* Drawing Canvas Area */}
       <main
@@ -784,98 +807,172 @@ export const DrawingPeekApp: React.FC<DrawingPeekAppProps> = ({
         </div>
       )}
 
-      {/* Bottom Floating Drawing Toolbar */}
-      <footer className="bg-white/95 backdrop-blur-sm border-t border-slate-200 px-3 py-2 sm:px-6 flex items-center justify-between gap-3 shadow-lg z-30 shrink-0">
-        {/* Tool Selector: Pen vs Eraser vs Text */}
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
-          <button
-            onClick={() => setTool("pen")}
-            className={`p-2 rounded-lg transition active:scale-95 ${
-              tool === "pen"
-                ? "bg-white text-indigo-600 shadow-xs font-semibold"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-            title="Caneta"
-          >
-            <Pen size={17} />
-          </button>
-          <button
-            onClick={() => setTool("eraser")}
-            className={`p-2 rounded-lg transition active:scale-95 ${
-              tool === "eraser"
-                ? "bg-white text-indigo-600 shadow-xs font-semibold"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-            title="Borracha"
-          >
-            <Eraser size={17} />
-          </button>
-          <button
-            onClick={() => {
-              setTool("text");
-              const canvas = canvasRef.current;
-              const h = canvas ? canvas.clientHeight : 400;
-              setTextCoords({ x: 30, y: Math.max(h - 90, 80) });
-              setIsTextModalOpen(true);
-              setTimeout(() => textInputRef.current?.focus(), 150);
-            }}
-            className={`p-2 rounded-lg transition active:scale-95 flex items-center gap-1 ${
-              tool === "text"
-                ? "bg-white text-indigo-600 shadow-xs font-semibold"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-            title="Adicionar Texto / Legenda"
-          >
-            <Type size={17} />
-          </button>
-        </div>
-
-        {/* Color Palette */}
-        <div className="flex items-center gap-2 overflow-x-auto py-1">
-          {COLOR_PALETTE.map((color) => (
-            <button
-              key={color}
-              onClick={() => {
-                setSelectedColor(color);
-                if (tool === "eraser") setTool("pen");
-              }}
-              style={{ backgroundColor: color }}
-              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full transition-transform active:scale-90 flex items-center justify-center shadow-xs ${
-                selectedColor === color && tool !== "eraser"
-                  ? "ring-2 ring-offset-2 ring-indigo-500 scale-110"
-                  : "hover:scale-105"
-              }`}
-            >
-              {selectedColor === color && tool !== "eraser" && (
-                <Check size={14} className="text-white drop-shadow-xs" />
+      {/* ============================================================ */}
+      {/* DISCREET PEEK BANNER (Bottom of screen when Memo is toggled) */}
+      {/* ============================================================ */}
+      {showSecretPeek && (
+        <div
+          onClick={() => setShowSecretPeek(false)}
+          className="bg-slate-900/95 text-white px-4 py-2.5 flex items-center justify-between gap-3 shadow-md border-t border-slate-800 cursor-pointer animate-fade-in z-20 shrink-0"
+        >
+          <div className="flex items-center gap-2.5 overflow-hidden">
+            <div className="w-6 h-6 rounded-md bg-indigo-600/80 flex items-center justify-center shrink-0">
+              <Sparkles size={14} className="text-amber-300" />
+            </div>
+            <div className="truncate">
+              {peekQuery ? (
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xs text-slate-400">Pensamento:</span>
+                  <span className="text-base sm:text-lg font-bold text-white tracking-wide">
+                    "{peekQuery}"
+                  </span>
+                </div>
+              ) : (
+                <span className="text-xs text-slate-400 italic">
+                  {wordSource === "inject"
+                    ? "Aguardando palavra do Inject..."
+                    : "Aguardando espectador digitar no Google/Wikipédia..."}
+                </span>
               )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
+              Toque para ocultar
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Floating Drawing Toolbar */}
+      <footer className="bg-white/95 backdrop-blur-sm border-t border-slate-200 px-2 py-2 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-3 shadow-lg z-30 shrink-0">
+        {/* Bottom-Left: Single Toggle Button for Inject <-> Busca Interna */}
+        <button
+          type="button"
+          onClick={handleToggleWordSource}
+          disabled={isSwitchingSource}
+          className={`shrink-0 flex items-center gap-1 py-1.5 px-2 sm:px-2.5 rounded-xl text-[11px] font-semibold border transition active:scale-95 ${
+            wordSource === "inject"
+              ? "bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100"
+              : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+          }`}
+          title={
+            wordSource === "inject"
+              ? "Modo atual: Inject (toque para mudar para Busca Interna)"
+              : "Modo atual: Busca Interna (toque para capturar Inject imediatamente)"
+          }
+        >
+          {isSwitchingSource ? (
+            <RefreshCw size={13} className="animate-spin" />
+          ) : wordSource === "inject" ? (
+            <Zap size={13} className="text-purple-600" />
+          ) : (
+            <Globe size={13} className="text-emerald-600" />
+          )}
+          <span>{wordSource === "inject" ? "Inject" : "Interna"}</span>
+        </button>
+
+        {/* Middle: Tool Selector + Color Palette */}
+        <div className="flex items-center gap-1.5 sm:gap-3 overflow-x-auto no-scrollbar py-0.5">
+          {/* Tool Selector: Pen vs Eraser vs Text */}
+          <div className="flex items-center gap-0.5 sm:gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
+            <button
+              onClick={() => setTool("pen")}
+              className={`p-1.5 sm:p-2 rounded-lg transition active:scale-95 ${
+                tool === "pen"
+                  ? "bg-white text-indigo-600 shadow-xs font-semibold"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+              title="Caneta"
+            >
+              <Pen size={15} />
             </button>
-          ))}
+            <button
+              onClick={() => setTool("eraser")}
+              className={`p-1.5 sm:p-2 rounded-lg transition active:scale-95 ${
+                tool === "eraser"
+                  ? "bg-white text-indigo-600 shadow-xs font-semibold"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+              title="Borracha"
+            >
+              <Eraser size={15} />
+            </button>
+            <button
+              onClick={() => {
+                setTool("text");
+                const canvas = canvasRef.current;
+                const h = canvas ? canvas.clientHeight : 400;
+                setTextCoords({ x: 30, y: Math.max(h - 90, 80) });
+                setIsTextModalOpen(true);
+                setTimeout(() => textInputRef.current?.focus(), 150);
+              }}
+              className={`p-1.5 sm:p-2 rounded-lg transition active:scale-95 flex items-center gap-1 ${
+                tool === "text"
+                  ? "bg-white text-indigo-600 shadow-xs font-semibold"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+              title="Adicionar Texto / Legenda"
+            >
+              <Type size={15} />
+            </button>
+          </div>
+
+          {/* Color Palette */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {COLOR_PALETTE.map((color) => (
+              <button
+                key={color}
+                onClick={() => {
+                  setSelectedColor(color);
+                  if (tool === "eraser") setTool("pen");
+                }}
+                style={{ backgroundColor: color }}
+                className={`w-5 h-5 sm:w-7 sm:h-7 rounded-full transition-transform active:scale-90 flex items-center justify-center shadow-xs ${
+                  selectedColor === color && tool !== "eraser"
+                    ? "ring-2 ring-offset-1 sm:ring-offset-2 ring-indigo-500 scale-110"
+                    : "hover:scale-105"
+                }`}
+              >
+                {selectedColor === color && tool !== "eraser" && (
+                  <Check size={12} className="text-white drop-shadow-xs" />
+                )}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Stroke / Text Size Selector */}
-        <div className="flex items-center gap-1.5">
-          {STROKE_SIZES.map((sizeObj, idx) => (
-            <button
-              key={sizeObj.value}
-              onClick={() => setStrokeSizeIndex(idx)}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition active:scale-95 ${
-                strokeSizeIndex === idx
-                  ? "bg-slate-200 text-slate-900 font-bold border border-slate-300"
-                  : "text-slate-400 hover:bg-slate-100"
-              }`}
-              title={`Tamanho: ${sizeObj.label}`}
-            >
-              <div
-                className="rounded-full bg-slate-800"
-                style={{
-                  width: Math.min(sizeObj.value + 4, 18),
-                  height: Math.min(sizeObj.value + 4, 18),
-                }}
-              />
-            </button>
-          ))}
-        </div>
+        {/* Bottom-Right: Memo / Secret Peek Toggle Button */}
+        <button
+          type="button"
+          onClick={() => {
+            setShowSecretPeek((prev) => !prev);
+            setHasNewQueryAlert(false);
+          }}
+          className={`shrink-0 flex items-center gap-1 py-1.5 px-2.5 rounded-full text-xs font-medium transition-all active:scale-95 ${
+            showSecretPeek
+              ? "bg-slate-800 text-white shadow-sm ring-2 ring-slate-400/50"
+              : hasNewQueryAlert
+              ? "bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100"
+              : "bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200"
+          }`}
+          title="Alternar anotação / Peek secreto"
+        >
+          {showSecretPeek ? (
+            <>
+              <EyeOff size={14} className="text-rose-300" />
+              <span className="text-[11px]">Ocultar</span>
+            </>
+          ) : (
+            <>
+              <Eye size={14} className={hasNewQueryAlert ? "text-indigo-600" : "text-slate-400"} />
+              <span className="text-[11px]">
+                {hasNewQueryAlert ? "● Pronto" : "Memo"}
+              </span>
+            </>
+          )}
+        </button>
       </footer>
     </div>
   );

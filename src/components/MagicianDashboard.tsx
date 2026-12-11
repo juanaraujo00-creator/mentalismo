@@ -67,7 +67,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const [testSearchInput, setTestSearchInput] = useState("");
   const [lastSpeechId, setLastSpeechId] = useState("");
   const [lastNotifiedId, setLastNotifiedId] = useState("");
-  const [wordSource, setWordSource] = useState<"internal" | "inject">("internal");
+  const [wordSource, setWordSource] = useState<"internal" | "inject">("inject");
   const [isUpdatingSource, setIsUpdatingSource] = useState(false);
 
   const spectatorUrl = getPublicAppUrl(`?s=${activeSession}`);
