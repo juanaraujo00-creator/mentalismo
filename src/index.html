@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Google</title>
+    <meta name="description" content="Pesquise no Google o que você procura." />
+    <meta id="app-theme-color" name="theme-color" content="#ffffff" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta id="app-apple-status" name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta id="app-apple-title" name="apple-mobile-web-app-title" content="Google" />
+    <link id="app-apple-icon" rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link id="app-favicon" rel="icon" href="https://www.google.com/favicon.ico" type="image/x-icon" />
+    <script>
+      (function () {
+        var path = window.location.pathname.toLowerCase();
+        var hash = window.location.hash.toLowerCase();
+        var search = window.location.search.toLowerCase();
+
+        var isGpt =
+          path === '/g' ||
+          path.indexOf('/g/') === 0 ||
+          path === '/gpt' ||
+          hash === '#gpt' ||
+          hash === '#g' ||
+          search.indexOf('mode=gpt') !== -1 ||
+          search.indexOf('mode=g') !== -1;
+
+        var isDesenho =
+          path.indexOf('/desenho') !== -1 ||
+          hash === '#desenho' ||
+          hash === '#drawing' ||
+          hash === '#paint' ||
+          search.indexOf('mode=desenho') !== -1;
+
+        var isGoogleApp =
+          path === '/google' ||
+          path.indexOf('/google/') === 0 ||
+          hash === '#google' ||
+          search.indexOf('mode=google') !== -1;
+
+        // Normalize /#desenho or /#gpt to scoped paths so manifest scope matches
+        if (isDesenho && path.indexOf('/desenho') === -1) {
+          try {
+            window.history.replaceState(null, '', '/desenho' + window.location.search);
+          } catch (e) {}
+        } else if (isGpt && path !== '/g' && path.indexOf('/g/') !== 0) {
+          try {
+            window.history.replaceState(null, '', '/g' + window.location.search);
+          } catch (e) {}
+        }
+
+        var appleIcon = document.getElementById('app-apple-icon');
+        var appleTitle = document.getElementById('app-apple-title');
+        var appleStatus = document.getElementById('app-apple-status');
+        var themeColor = document.getElementById('app-theme-color');
+        var favicon = document.getElementById('app-favicon');
+
+        function attachManifest(href) {
+          var existing = document.getElementById('app-manifest');
+          if (!existing) {
+            existing = document.createElement('link');
+            existing.id = 'app-manifest';
+            existing.rel = 'manifest';
+            document.head.appendChild(existing);
+          }
+          existing.setAttribute('href', href);
+        }
+
+        if (isGpt) {
+          document.title = 'ChatGPT';
+          attachManifest('/manifest-gpt.json');
+          if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon-gpt.png');
+          if (appleTitle) appleTitle.setAttribute('content', 'ChatGPT');
+          if (appleStatus) appleStatus.setAttribute('content', 'black-translucent');
+          if (themeColor) themeColor.setAttribute('content', '#212121');
+          if (favicon) favicon.setAttribute('href', '/pwa-gpt-192.png');
+        } else if (isDesenho) {
+          document.title = 'SketchPad';
+          attachManifest('/manifest-desenho.json');
+          if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon-desenho.png');
+          if (appleTitle) appleTitle.setAttribute('content', 'SketchPad');
+          if (appleStatus) appleStatus.setAttribute('content', 'default');
+          if (themeColor) themeColor.setAttribute('content', '#ffffff');
+          if (favicon) favicon.setAttribute('href', '/pwa-desenho-192.png');
+        } else if (isGoogleApp) {
+          document.title = 'Google';
+          attachManifest('/manifest-google.json');
+          if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon.png');
+          if (appleTitle) appleTitle.setAttribute('content', 'Google');
+          if (appleStatus) appleStatus.setAttribute('content', 'default');
+          if (themeColor) themeColor.setAttribute('content', '#ffffff');
+          if (favicon) favicon.setAttribute('href', 'https://www.google.com/favicon.ico');
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
