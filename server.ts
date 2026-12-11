@@ -40,7 +40,7 @@ const state: ServerState = {
     predictionTarget: "images",
     predictionDelay: 0,
     predictionStyle: "google_wait",
-    wordSource: "internal",
+    wordSource: "inject",
   },
   injectEntry: null,
 };
@@ -88,9 +88,11 @@ async function refreshInjectEntry(forceFetch = false, broadcastOnChange = true) 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     const extRes = await fetch(INJECT_SELECTION_URL, {
+      cache: "no-store",
       headers: {
         Accept: "application/json",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "no-cache, no-store",
+        Pragma: "no-cache",
       },
       signal: controller.signal,
     });
@@ -126,6 +128,11 @@ async function refreshInjectEntry(forceFetch = false, broadcastOnChange = true) 
 async function startServer() {
   const app = express();
   const PORT = 3000;
+
+  // Pre-fetch Inject content at startup when default source is inject
+  if (state.config.wordSource === "inject") {
+    void refreshInjectEntry(true, false);
+  }
 
   app.use(express.json());
 
@@ -417,21 +424,37 @@ async function startServer() {
     app.get("*", (req: Request, res: Response) => {
       const indexPath = path.join(distPath, "index.html");
       const reqPath = req.path.toLowerCase();
-      if ((reqPath === "/g" || reqPath.startsWith("/g/") || reqPath === "/gpt" || reqPath.includes("/desenho")) && fs.existsSync(indexPath)) {
+      const isGpt = reqPath === "/g" || reqPath.startsWith("/g/") || reqPath === "/gpt";
+      const isDesenho = reqPath.includes("/desenho");
+      const isGoogleApp = reqPath === "/google" || reqPath.startsWith("/google/");
+
+      if ((isGpt || isDesenho || isGoogleApp) && fs.existsSync(indexPath)) {
         try {
           let html = fs.readFileSync(indexPath, "utf8");
-          if (reqPath === "/g" || reqPath.startsWith("/g/") || reqPath === "/gpt") {
+          if (isGpt) {
             html = html
-              .replace('href="/manifest.json"', 'href="/manifest-gpt.json"')
               .replace('href="/apple-touch-icon.png"', 'href="/apple-touch-icon-gpt.png"')
               .replace('content="Google"', 'content="ChatGPT"')
-              .replace("<title>Google</title>", "<title>ChatGPT</title>");
-          } else if (reqPath.includes("/desenho")) {
+              .replace('content="#ffffff"', 'content="#212121"')
+              .replace("<title>Google</title>", "<title>ChatGPT</title>")
+              .replace(
+                "</head>",
+                '  <link id="app-manifest" rel="manifest" href="/manifest-gpt.json" />\n  </head>'
+              );
+          } else if (isDesenho) {
             html = html
-              .replace('href="/manifest.json"', 'href="/manifest-desenho.json"')
               .replace('href="/apple-touch-icon.png"', 'href="/apple-touch-icon-desenho.png"')
               .replace('content="Google"', 'content="SketchPad"')
-              .replace("<title>Google</title>", "<title>SketchPad</title>");
+              .replace("<title>Google</title>", "<title>SketchPad</title>")
+              .replace(
+                "</head>",
+                '  <link id="app-manifest" rel="manifest" href="/manifest-desenho.json" />\n  </head>'
+              );
+          } else if (isGoogleApp) {
+            html = html.replace(
+              "</head>",
+              '  <link id="app-manifest" rel="manifest" href="/manifest-google.json" />\n  </head>'
+            );
           }
           res.setHeader("Content-Type", "text/html");
           return res.send(html);
