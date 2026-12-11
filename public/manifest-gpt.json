@@ -4,7 +4,7 @@
   "short_name": "ChatGPT",
   "description": "Assistente inteligente para conversas, listas e ideias.",
   "start_url": "/g",
-  "scope": "/",
+  "scope": "/g",
   "display": "standalone",
   "background_color": "#212121",
   "theme_color": "#212121",

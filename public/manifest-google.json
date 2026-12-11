@@ -1,0 +1,25 @@
+{
+  "id": "/google",
+  "name": "Google",
+  "short_name": "Google",
+  "description": "Pesquise no Google o que você procura.",
+  "start_url": "/google",
+  "scope": "/google",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

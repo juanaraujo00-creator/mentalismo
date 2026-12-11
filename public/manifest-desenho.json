@@ -4,7 +4,7 @@
   "short_name": "SketchPad",
   "description": "Bloco de desenho rápido e anotações.",
   "start_url": "/desenho",
-  "scope": "/",
+  "scope": "/desenho",
   "display": "standalone",
   "background_color": "#f8fafc",
   "theme_color": "#ffffff",
