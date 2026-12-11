@@ -108,17 +108,41 @@ export default function App() {
         pathname === "/gpt" ||
         pathname.startsWith("/gpt/");
 
+      const isGoogleAppParam =
+        hash === "#google" ||
+        params.get("mode") === "google" ||
+        params.get("google") === "1" ||
+        pathname === "/google" ||
+        pathname.startsWith("/google/");
+
       const session = params.get("s") || params.get("session") || "default";
       setSessionId(session);
 
       if (isGptParam) {
+        if (pathname !== "/g" && !pathname.startsWith("/g/")) {
+          try {
+            window.history.replaceState(null, "", "/g" + window.location.search);
+          } catch {}
+        }
         setCurrentView("gpt");
       } else if (isMagicianParam) {
         setCurrentView("magician");
       } else if (isAcronimoParam) {
         setCurrentView("acronimo");
       } else if (isDrawingParam) {
+        if (!pathname.includes("/desenho")) {
+          try {
+            window.history.replaceState(null, "", "/desenho" + window.location.search);
+          } catch {}
+        }
         setCurrentView("desenho");
+      } else if (isGoogleAppParam) {
+        if (pathname !== "/google" && !pathname.startsWith("/google/")) {
+          try {
+            window.history.replaceState(null, "", "/google" + window.location.search);
+          } catch {}
+        }
+        setCurrentView("google_app");
       } else if (isWikiParam) {
         setCurrentView("wiki");
       } else if (isPredictionParam) {
@@ -127,7 +151,7 @@ export default function App() {
         // Automatic default for wikipedia domains (e.g. wkipedia.org.br, wikipedia.app.br)
         setCurrentView("wiki");
       } else {
-        // Default Google clone search for googlee.net.br / googlee.app.br / others
+        // Default Google clone search for googlee.net.br / googlee.app.br / others (normal website, no manifest)
         setCurrentView("spectator");
       }
     };
@@ -156,16 +180,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const manifest = document.getElementById("app-manifest");
     const appleIcon = document.getElementById("app-apple-icon");
     const appleTitle = document.getElementById("app-apple-title");
     const appleStatus = document.getElementById("app-apple-status");
     const themeColor = document.getElementById("app-theme-color");
     const favicon = document.getElementById("app-favicon");
 
+    const attachManifest = (href: string) => {
+      let manifest = document.getElementById("app-manifest") as HTMLLinkElement | null;
+      if (!manifest) {
+        manifest = document.createElement("link");
+        manifest.id = "app-manifest";
+        manifest.rel = "manifest";
+        document.head.appendChild(manifest);
+      }
+      manifest.setAttribute("href", href);
+    };
+
+    const detachManifest = () => {
+      document.getElementById("app-manifest")?.remove();
+    };
+
     if (currentView === "gpt") {
       document.title = "ChatGPT";
-      manifest?.setAttribute("href", "/manifest-gpt.json");
+      attachManifest("/manifest-gpt.json");
       appleIcon?.setAttribute("href", "/apple-touch-icon-gpt.png");
       appleTitle?.setAttribute("content", "ChatGPT");
       appleStatus?.setAttribute("content", "black-translucent");
@@ -173,14 +211,39 @@ export default function App() {
       favicon?.setAttribute("href", "/pwa-gpt-192.png");
     } else if (currentView === "desenho") {
       document.title = "SketchPad";
-      manifest?.setAttribute("href", "/manifest-desenho.json");
+      attachManifest("/manifest-desenho.json");
       appleIcon?.setAttribute("href", "/apple-touch-icon-desenho.png");
       appleTitle?.setAttribute("content", "SketchPad");
       appleStatus?.setAttribute("content", "default");
       themeColor?.setAttribute("content", "#ffffff");
       favicon?.setAttribute("href", "/pwa-desenho-192.png");
+    } else if (currentView === "google_app") {
+      document.title = "Google";
+      attachManifest("/manifest-google.json");
+      appleIcon?.setAttribute("href", "/apple-touch-icon.png");
+      appleTitle?.setAttribute("content", "Google");
+      appleStatus?.setAttribute("content", "default");
+      themeColor?.setAttribute("content", "#ffffff");
+      favicon?.setAttribute("href", "https://www.google.com/favicon.ico");
+    } else if (currentView === "magician") {
+      detachManifest();
+      document.title = "Painel do Mágico";
+      appleIcon?.setAttribute("href", "/apple-touch-icon.png");
+      appleTitle?.setAttribute("content", "Painel do Mágico");
+      appleStatus?.setAttribute("content", "default");
+      themeColor?.setAttribute("content", "#020617");
+      favicon?.setAttribute("href", "https://www.google.com/favicon.ico");
+    } else if (currentView === "wiki" || currentView === "acronimo") {
+      detachManifest();
+      document.title = "Wikipédia";
+      appleIcon?.setAttribute("href", "/apple-touch-icon.png");
+      appleTitle?.setAttribute("content", "Wikipédia");
+      appleStatus?.setAttribute("content", "default");
+      themeColor?.setAttribute("content", "#ffffff");
+      favicon?.setAttribute("href", "https://pt.wikipedia.org/static/favicon/wikipedia.ico");
     } else {
-      manifest?.setAttribute("href", "/manifest.json");
+      detachManifest();
+      document.title = "Google";
       appleIcon?.setAttribute("href", "/apple-touch-icon.png");
       appleTitle?.setAttribute("content", "Google");
       appleStatus?.setAttribute("content", "default");

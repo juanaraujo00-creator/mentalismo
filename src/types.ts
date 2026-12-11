@@ -25,4 +25,4 @@ export interface MagicConfig {
 
 export type MagicianViewMode = "giant" | "calculator" | "notes" | "minimal" | "history" | "config";
 
-export type AppViewMode = "spectator" | "magician" | "prediction" | "wiki" | "desenho" | "acronimo" | "gpt";
+export type AppViewMode = "spectator" | "google_app" | "magician" | "prediction" | "wiki" | "desenho" | "acronimo" | "gpt";
