@@ -466,6 +466,18 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               <span>💬 GPT</span>
             </a>
 
+            {/* Google App Mode Button */}
+            <a
+              href={`/google?s=${activeSession}`}
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-white text-xs font-semibold rounded-xl border border-slate-700 flex items-center gap-1.5 shadow-xs transition active:scale-95"
+              title="Abrir App Google instalável (/google)"
+            >
+              <Globe size={15} className="text-sky-400" />
+              <span>🌐 Google App</span>
+            </a>
+
             {/* Direct Download ZIP Button */}
             <a
               href="/api/download-zip"
