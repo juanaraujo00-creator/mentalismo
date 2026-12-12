@@ -21,6 +21,10 @@ export interface MagicConfig {
   predictionDelay?: number;
   predictionStyle?: "google_wait" | "stealth_black" | "google_images_wait";
   wordSource?: "internal" | "inject";
+  pushEnabled?: boolean;
+  pushDiscreet?: boolean;
+  acronymPresetKeyword?: string;
+  acronymMaskedText?: string;
 }
 
 export type MagicianViewMode = "giant" | "calculator" | "notes" | "minimal" | "history" | "config";
