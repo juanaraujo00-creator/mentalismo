@@ -92,25 +92,34 @@ function arrayBufferToBase64Url(buffer: ArrayBuffer | null): string {
 export async function subscribeToWebPush(options?: {
   discreet?: boolean;
   sessionId?: string;
-}): Promise<{ ok: boolean; endpoint?: string }> {
-  if (
-    typeof window === "undefined" ||
-    !("serviceWorker" in navigator) ||
-    !("PushManager" in window) ||
-    !("Notification" in window) ||
-    Notification.permission !== "granted"
-  ) {
-    return { ok: false };
+}): Promise<{ ok: boolean; endpoint?: string; reason?: string }> {
+  if (typeof window === "undefined") {
+    return { ok: false, reason: "ssr" };
+  }
+  if (!("Notification" in window)) {
+    return { ok: false, reason: "unsupported" };
+  }
+  if (Notification.permission !== "granted") {
+    return { ok: false, reason: `permission_${Notification.permission}` };
+  }
+  if (!("serviceWorker" in navigator)) {
+    return { ok: false, reason: "no_service_worker" };
+  }
+  if (!("PushManager" in window)) {
+    return { ok: false, reason: "no_push_manager" };
   }
 
   try {
     const keyRes = await fetch("/api/push/public-key");
-    if (!keyRes.ok) return { ok: false };
+    if (!keyRes.ok) return { ok: false, reason: "key_fetch_failed" };
     const { publicKey } = await keyRes.json();
-    if (!publicKey) return { ok: false };
+    if (!publicKey) return { ok: false, reason: "no_public_key" };
 
-    const reg = await navigator.serviceWorker.ready;
-    if (!reg?.pushManager) return { ok: false };
+    const reg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+    ]);
+    if (!reg?.pushManager) return { ok: false, reason: "sw_not_ready" };
 
     let sub = await reg.pushManager.getSubscription();
     if (sub) {
@@ -139,10 +148,14 @@ export async function subscribeToWebPush(options?: {
       }),
     });
 
-    return { ok: saveRes.ok, endpoint: sub.endpoint };
-  } catch (err) {
+    return {
+      ok: saveRes.ok,
+      endpoint: sub.endpoint,
+      reason: saveRes.ok ? undefined : "save_failed",
+    };
+  } catch (err: any) {
     console.warn("Web Push subscription error:", err);
-    return { ok: false };
+    return { ok: false, reason: err?.message || "subscribe_error" };
   }
 }
 
@@ -164,19 +177,26 @@ export async function unsubscribeFromWebPush(): Promise<void> {
   }
 }
 
-export async function sendTestWebPush(query: string, discreet: boolean): Promise<boolean> {
+export async function sendTestWebPush(
+  query: string,
+  discreet: boolean
+): Promise<{ ok: boolean; sent?: number; error?: string }> {
   try {
     const res = await fetch("/api/push/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query, discreet }),
     });
-    if (res.ok) return true;
-  } catch {
-    // fallback below
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.success) {
+      return { ok: true, sent: data.sent };
+    }
+    sendPeekNotification(query, { camouflaged: discreet });
+    return { ok: false, sent: data?.sent || 0, error: data?.error || `HTTP ${res.status}` };
+  } catch (err: any) {
+    sendPeekNotification(query, { camouflaged: discreet });
+    return { ok: false, error: err?.message || "network_error" };
   }
-  sendPeekNotification(query, { camouflaged: discreet });
-  return false;
 }
 
 export function sendPeekNotification(
@@ -199,9 +219,12 @@ export function sendPeekNotification(
   const tag = options?.entryId ? `magic-peek-${options.entryId}` : `magic-peek-${Date.now()}`;
 
   // Try Service Worker registration first (standard for Android & iOS PWA)
-  if ("serviceWorker" in navigator && navigator.serviceWorker.controller) {
-    navigator.serviceWorker.ready
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => reg || navigator.serviceWorker.ready)
       .then((reg) => {
+        if (!reg) throw new Error("No SW registration");
         return reg.showNotification(title, {
           body: body,
           icon: "/pwa-192x192.png",
