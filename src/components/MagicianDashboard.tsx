@@ -453,7 +453,9 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       setFirebaseUser(user);
       if (!isAuthorizedAdmin(user)) {
         setCloudSaveStatus("error");
-        setCloudErrorMsg(`Entre com a conta ${ADMIN_EMAIL} para salvar na nuvem.`);
+        setCloudErrorMsg(
+          `Conta detectada: ${user.email || "desconhecida"}${user.emailVerified === false ? " (e-mail não verificado)" : ""}. Entre com ${ADMIN_EMAIL} para salvar na nuvem.`
+        );
         return;
       }
       if (!cloudLoadedRef.current || lastAcronymEditRef.current > 0) {
@@ -996,6 +998,8 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                   <p className="text-[11px] text-slate-400">
                     {isAuthorizedAdmin(firebaseUser)
                       ? `Conectado como ${firebaseUser?.email}. Suas alterações ficam salvas mesmo se o Render hibernar.`
+                      : firebaseUser
+                      ? `Conta conectada (${firebaseUser.email || "desconhecida"}) sem permissão. Clique em "Trocar conta" ou "Sair".`
                       : "Conecte sua conta Google (1 vez) para que seu texto nunca volte ao padrão quando o Render hibernar."}
                   </p>
                   {cloudErrorMsg && (
