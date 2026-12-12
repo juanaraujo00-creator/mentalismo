@@ -13,7 +13,51 @@ import { AcronimoMode } from "./components/AcronimoMode";
 import GptMode from "./gpt/gpt";
 import { AppViewMode } from "./types";
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  declare props: { children: React.ReactNode };
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error("App ErrorBoundary caught error:", error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6 text-center">
+          <div className="max-w-sm space-y-3">
+            <p className="text-base font-semibold">Algo deu errado ao carregar a página.</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-medium cursor-pointer"
+            >
+              Recarregar
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AppContent />
+    </AppErrorBoundary>
+  );
+}
+
+function AppContent() {
   const [currentView, setCurrentView] = useState<AppViewMode>("spectator");
   const [sessionId, setSessionId] = useState("default");
   const currentViewRef = React.useRef<AppViewMode>("spectator");
