@@ -1,6 +1,12 @@
 import express, { Request, Response } from "express";
 import path from "path";
 import fs from "fs";
+import {
+  generateVAPIDKeys,
+  setVapidDetails,
+  sendNotification,
+  type PushSubscription as WebPushSubscription,
+} from "web-push";
 import { createServer as createViteServer } from "vite";
 
 interface SearchEntry {
@@ -23,12 +29,96 @@ interface ServerState {
     predictionDelay: number;
     predictionStyle: "google_wait" | "stealth_black" | "google_images_wait";
     wordSource: "internal" | "inject";
+    pushEnabled: boolean;
+    pushDiscreet: boolean;
+    acronymPresetKeyword: string;
+    acronymMaskedText: string;
   };
   injectEntry: SearchEntry | null;
 }
 
+interface PushSubscriptionRecord {
+  subscription: WebPushSubscription;
+  discreet: boolean;
+  sessionId: string;
+  updatedAt: number;
+}
+
 const INJECT_SELECTION_URL = "https://11z.co/_w/18088/selection";
+const VAPID_FILE_PATH = path.join(process.cwd(), ".vapid-keys.json");
+const PUSH_SUBS_FILE_PATH = path.join(process.cwd(), ".push-subs.json");
 let lastInjectFetchTime = 0;
+
+function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
+  const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
+  const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
+  if (envPub && envPriv) {
+    return { publicKey: envPub, privateKey: envPriv };
+  }
+
+  try {
+    if (fs.existsSync(VAPID_FILE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(VAPID_FILE_PATH, "utf8"));
+      if (parsed?.publicKey && parsed?.privateKey) {
+        return { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
+      }
+    }
+  } catch {
+    // ignore read failure and regenerate
+  }
+
+  const generated = generateVAPIDKeys();
+  try {
+    fs.writeFileSync(VAPID_FILE_PATH, JSON.stringify(generated, null, 2), "utf8");
+  } catch {
+    // ignore write failure on read-only fs
+  }
+  return generated;
+}
+
+const vapidKeys = loadOrCreateVapidKeys();
+try {
+  setVapidDetails(
+    "mailto:push@mentalismo.app",
+    vapidKeys.publicKey,
+    vapidKeys.privateKey
+  );
+} catch (err) {
+  console.warn("VAPID configuration warning:", err);
+}
+
+const pushSubscriptions = new Map<string, PushSubscriptionRecord>();
+
+function loadPushSubscriptions() {
+  try {
+    if (fs.existsSync(PUSH_SUBS_FILE_PATH)) {
+      const arr = JSON.parse(fs.readFileSync(PUSH_SUBS_FILE_PATH, "utf8"));
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          if (item?.subscription?.endpoint && item?.subscription?.keys?.p256dh && item?.subscription?.keys?.auth) {
+            pushSubscriptions.set(item.subscription.endpoint, item);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function savePushSubscriptions() {
+  try {
+    fs.writeFileSync(
+      PUSH_SUBS_FILE_PATH,
+      JSON.stringify(Array.from(pushSubscriptions.values()), null, 2),
+      "utf8"
+    );
+  } catch {
+    // ignore
+  }
+}
+
+loadPushSubscriptions();
 
 const state: ServerState = {
   searches: [],
@@ -40,10 +130,71 @@ const state: ServerState = {
     predictionTarget: "images",
     predictionDelay: 0,
     predictionStyle: "google_wait",
-    wordSource: "internal",
+    wordSource: "inject",
+    pushEnabled: true,
+    pushDiscreet: false,
+    acronymPresetKeyword: "",
+    acronymMaskedText: "História do Brasil",
   },
   injectEntry: null,
 };
+
+async function sendWebPushNotification(
+  query: string,
+  entryId: string,
+  options?: { customTitle?: string; force?: boolean; discreetOverride?: boolean }
+): Promise<{ sent: number; failed: number; lastError?: string }> {
+  if (!options?.force && !state.config.pushEnabled) {
+    return { sent: 0, failed: 0 };
+  }
+  if (pushSubscriptions.size === 0) {
+    return { sent: 0, failed: 0 };
+  }
+
+  let sent = 0;
+  let failed = 0;
+  let lastError: string | undefined;
+  let removedAny = false;
+  const tasks = Array.from(pushSubscriptions.entries()).map(async ([endpoint, record]) => {
+    const useDiscreet =
+      typeof options?.discreetOverride === "boolean"
+        ? options.discreetOverride
+        : state.config.pushDiscreet || record.discreet;
+
+    const payload = JSON.stringify({
+      title: options?.customTitle || (useDiscreet ? "Lembrete" : query),
+      body: query,
+      query,
+      tag: `magic-peek-${entryId}`,
+      url: "/p",
+    });
+
+    try {
+      await sendNotification(record.subscription, payload, {
+        TTL: 60,
+        urgency: "high",
+      });
+      sent += 1;
+    } catch (err: any) {
+      failed += 1;
+      lastError = err?.statusCode
+        ? `HTTP ${err.statusCode}`
+        : err?.message || "Push send error";
+      if (err?.statusCode === 404 || err?.statusCode === 410) {
+        pushSubscriptions.delete(endpoint);
+        removedAny = true;
+      } else {
+        console.warn("Web Push send error:", err?.statusCode || err?.message || err);
+      }
+    }
+  });
+
+  await Promise.allSettled(tasks);
+  if (removedAny) {
+    savePushSubscriptions();
+  }
+  return { sent, failed, lastError };
+}
 
 // SSE clients for real-time live push
 const sseClients: Response[] = [];
@@ -66,6 +217,7 @@ function getPublicSnapshot() {
       currentLiveQuery: {},
       latest: state.injectEntry,
       config: state.config,
+      pushSubscribers: pushSubscriptions.size,
     };
   }
   return {
@@ -73,6 +225,7 @@ function getPublicSnapshot() {
     currentLiveQuery: state.currentLiveQuery,
     latest: state.searches[0] || null,
     config: state.config,
+    pushSubscribers: pushSubscriptions.size,
   };
 }
 
@@ -88,9 +241,11 @@ async function refreshInjectEntry(forceFetch = false, broadcastOnChange = true) 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     const extRes = await fetch(INJECT_SELECTION_URL, {
+      cache: "no-store",
       headers: {
         Accept: "application/json",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "no-cache, no-store",
+        Pragma: "no-cache",
       },
       signal: controller.signal,
     });
@@ -114,6 +269,7 @@ async function refreshInjectEntry(forceFetch = false, broadcastOnChange = true) 
       };
       if (broadcastOnChange && state.config.wordSource === "inject") {
         notifyClients("newSearch", state.injectEntry);
+        void sendWebPushNotification(state.injectEntry.query, state.injectEntry.id);
       }
     }
   } catch {
@@ -126,6 +282,11 @@ async function refreshInjectEntry(forceFetch = false, broadcastOnChange = true) 
 async function startServer() {
   const app = express();
   const PORT = 3000;
+
+  // Pre-fetch Inject content at startup when default source is inject
+  if (state.config.wordSource === "inject") {
+    void refreshInjectEntry(true, false);
+  }
 
   app.use(express.json());
 
@@ -216,9 +377,10 @@ async function startServer() {
       notifyClients("configUpdate", state.config);
     }
 
-    // Real-time broadcast
+    // Real-time broadcast + Android Web Push
     if (state.config.wordSource === "internal") {
       notifyClients("newSearch", newEntry);
+      void sendWebPushNotification(newEntry.query, newEntry.id);
     }
 
     res.json({
@@ -265,7 +427,84 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  // Configuration update (including wordSource: internal vs inject)
+  // Web Push endpoints (Android background/locked-screen notifications)
+  app.get("/api/push/public-key", (req: Request, res: Response) => {
+    res.json({
+      publicKey: vapidKeys.publicKey,
+      enabled: state.config.pushEnabled,
+      discreet: state.config.pushDiscreet,
+      subscribers: pushSubscriptions.size,
+    });
+  });
+
+  app.post("/api/push/subscribe", (req: Request, res: Response) => {
+    const { subscription, discreet = false, sessionId = "default" } = req.body || {};
+    if (
+      !subscription?.endpoint ||
+      !subscription?.keys?.p256dh ||
+      !subscription?.keys?.auth
+    ) {
+      return res.status(400).json({ error: "Invalid push subscription" });
+    }
+
+    pushSubscriptions.set(subscription.endpoint, {
+      subscription,
+      discreet: Boolean(discreet),
+      sessionId: typeof sessionId === "string" ? sessionId : "default",
+      updatedAt: Date.now(),
+    });
+    savePushSubscriptions();
+
+    res.json({
+      success: true,
+      subscribers: pushSubscriptions.size,
+      enabled: state.config.pushEnabled,
+    });
+  });
+
+  app.post("/api/push/unsubscribe", (req: Request, res: Response) => {
+    const { endpoint } = req.body || {};
+    if (typeof endpoint === "string" && pushSubscriptions.has(endpoint)) {
+      pushSubscriptions.delete(endpoint);
+      savePushSubscriptions();
+    }
+    res.json({ success: true, subscribers: pushSubscriptions.size });
+  });
+
+  app.post("/api/push/test", async (req: Request, res: Response) => {
+    const { query, discreet } = req.body || {};
+    const term =
+      (typeof query === "string" && query.trim()) ||
+      (state.config.wordSource === "inject"
+        ? state.injectEntry?.query
+        : state.searches[0]?.query) ||
+      "Pensamento Mágico";
+
+    if (pushSubscriptions.size === 0) {
+      return res.status(404).json({
+        success: false,
+        sent: 0,
+        failed: 0,
+        subscribers: 0,
+        error: "No push subscribers",
+      });
+    }
+
+    const result = await sendWebPushNotification(term, "test-" + Date.now(), {
+      force: true,
+      discreetOverride: typeof discreet === "boolean" ? discreet : undefined,
+    });
+    const statusCode = result.sent > 0 ? 200 : 502;
+    res.status(statusCode).json({
+      success: result.sent > 0,
+      sent: result.sent,
+      failed: result.failed,
+      subscribers: pushSubscriptions.size,
+      error: result.lastError,
+    });
+  });
+
+  // Configuration update (including wordSource, push settings, and acronym settings)
   app.post("/api/config", async (req: Request, res: Response) => {
     const {
       redirectDomain,
@@ -275,7 +514,11 @@ async function startServer() {
       predictionDelay,
       predictionStyle,
       wordSource,
-    } = req.body;
+      pushEnabled,
+      pushDiscreet,
+      acronymPresetKeyword,
+      acronymMaskedText,
+    } = req.body || {};
     if (redirectDomain) state.config.redirectDomain = redirectDomain;
     if (theme) state.config.theme = theme;
     if (fakeLocation) state.config.fakeLocation = fakeLocation;
@@ -284,6 +527,22 @@ async function startServer() {
     if (predictionStyle) state.config.predictionStyle = predictionStyle;
     if (wordSource === "internal" || wordSource === "inject") {
       state.config.wordSource = wordSource;
+    }
+    if (typeof pushEnabled === "boolean") {
+      state.config.pushEnabled = pushEnabled;
+    }
+    if (typeof pushDiscreet === "boolean") {
+      state.config.pushDiscreet = pushDiscreet;
+      for (const rec of pushSubscriptions.values()) {
+        rec.discreet = pushDiscreet;
+      }
+      savePushSubscriptions();
+    }
+    if (typeof acronymPresetKeyword === "string") {
+      state.config.acronymPresetKeyword = acronymPresetKeyword;
+    }
+    if (typeof acronymMaskedText === "string") {
+      state.config.acronymMaskedText = acronymMaskedText;
     }
 
     if (state.config.wordSource === "inject") {
@@ -295,9 +554,12 @@ async function startServer() {
     res.json({ success: true, config: state.config, snapshot: getPublicSnapshot() });
   });
 
-  // Background Inject poller when Inject source is active & clients are listening
+  // Background Inject poller when Inject source is active & clients or push subscribers are registered
   setInterval(() => {
-    if (state.config.wordSource === "inject" && sseClients.length > 0) {
+    if (
+      state.config.wordSource === "inject" &&
+      (sseClients.length > 0 || (state.config.pushEnabled && pushSubscriptions.size > 0))
+    ) {
       refreshInjectEntry(true, true);
     }
   }, 2500);
