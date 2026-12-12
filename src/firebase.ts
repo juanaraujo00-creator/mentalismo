@@ -19,6 +19,10 @@ import {
 import firebaseConfig from "../firebase-applet-config.json";
 
 export const ADMIN_EMAIL = "juanaraujo00@gmail.com";
+export const ADMIN_EMAILS = [
+  "juanaraujo00@gmail.com",
+  "juanaraujo00@googlemail.com",
+];
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
@@ -101,9 +105,10 @@ export interface AcronymCloudSettings {
 const ACRONYM_DOC_PATH = "app_settings/acronym";
 
 export function isAuthorizedAdmin(user: User | null): boolean {
+  const email = user?.email?.toLowerCase() || "";
   return Boolean(
     user &&
-      user.email?.toLowerCase() === ADMIN_EMAIL &&
+      ADMIN_EMAILS.includes(email) &&
       user.emailVerified
   );
 }
