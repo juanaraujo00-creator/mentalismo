@@ -52,10 +52,12 @@ import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   ADMIN_EMAIL,
   auth,
+  completeRedirectSignIn,
   isAuthorizedAdmin,
   readAcronymSettingsFromCloud,
   saveAcronymSettingsToCloud,
   signInAdminWithGoogle,
+  signInAdminWithRedirect,
   signOutAdmin,
 } from "../firebase";
 
@@ -133,6 +135,12 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
+    });
+
+    void completeRedirectSignIn().then((redirectedUser) => {
+      if (redirectedUser) {
+        setFirebaseUser(redirectedUser);
+      }
     });
 
     let cancelled = false;
@@ -441,6 +449,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     setCloudErrorMsg(null);
     try {
       const user = await signInAdminWithGoogle();
+      if (!user) return; // Redirect flow started
       setFirebaseUser(user);
       if (!isAuthorizedAdmin(user)) {
         setCloudSaveStatus("error");
@@ -465,12 +474,19 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         }
       }
     } catch (err: any) {
-      if (err?.code === "auth/unauthorized-domain") {
+      const code = err?.code ? String(err.code) : "";
+      if (code === "auth/unauthorized-domain") {
         setCloudErrorMsg(
-          "Domínio não autorizado no Firebase Auth. Adicione este domínio em Authentication > Settings > Authorized domains."
+          `Domínio não autorizado no Firebase Auth (${window.location.hostname}). Adicione este domínio em Authentication > Settings > Authorized domains.`
+        );
+      } else if (code === "auth/popup-blocked") {
+        setCloudErrorMsg(
+          "Pop-up bloqueado pelo navegador. Libere pop-ups ou tente entrar por redirecionamento."
         );
       } else {
-        setCloudErrorMsg("Login cancelado ou bloqueado pelo navegador.");
+        setCloudErrorMsg(
+          `Login cancelado ou bloqueado pelo navegador${code ? ` (${code})` : ""}.`
+        );
       }
     }
   };
@@ -1011,13 +1027,24 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleConnectGoogleCloud()}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer shadow-sm"
-                  >
-                    Conectar Google
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectGoogleCloud()}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer shadow-sm"
+                    >
+                      Conectar Google
+                    </button>
+                    {typeof window !== "undefined" && window.self === window.top && cloudErrorMsg && (
+                      <button
+                        type="button"
+                        onClick={() => void signInAdminWithRedirect()}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition cursor-pointer"
+                      >
+                        Entrar na mesma aba
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
