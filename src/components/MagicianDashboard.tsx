@@ -90,6 +90,9 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     return localStorage.getItem("magic_push_discreet") === "true";
   });
   const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushReason, setPushReason] = useState<string | null>(null);
+  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+  const [serverPushSubscribers, setServerPushSubscribers] = useState<number>(0);
   const [delayedPushCountdown, setDelayedPushCountdown] = useState<number | null>(null);
   const [activeSession, setActiveSession] = useState("default");
   const [testSearchInput, setTestSearchInput] = useState("");
@@ -103,6 +106,8 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const [cloudSaveStatus, setCloudSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [cloudErrorMsg, setCloudErrorMsg] = useState<string | null>(null);
   const pushSubscribedRef = useRef(false);
+  const serverSubscribersRef = useRef(0);
+  const lastPushSyncRef = useRef(0);
   const lastAcronymEditRef = useRef<number>(0);
   const cloudLoadedRef = useRef(false);
   const cloudSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -111,25 +116,55 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const spectatorUrl = getPublicAppUrl(`?s=${activeSession}`);
   const predictionUrl = getPublicAppUrl(`?s=${activeSession}#previsao`);
 
-  // Auto-sync Web Push subscription on load / Render wake-up when permission is granted & enabled by default
-  useEffect(() => {
+  const syncPushSubscription = React.useCallback(async () => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
     const savedPref = localStorage.getItem("magic_push_enabled");
-    if (Notification.permission === "granted" && savedPref !== "false") {
-      setNotificationsEnabled(true);
-      void subscribeToWebPush({
-        discreet: discreetNotification,
-        sessionId: activeSession,
-      }).then((res) => {
-        pushSubscribedRef.current = res.ok;
-        setPushSubscribed(res.ok);
-      });
-    } else if (savedPref === "false") {
+    if (savedPref === "false") {
       setNotificationsEnabled(false);
       pushSubscribedRef.current = false;
       setPushSubscribed(false);
+      setPushReason("disabled");
+      return;
+    }
+    if (Notification.permission === "granted") {
+      setNotificationsEnabled(true);
+      lastPushSyncRef.current = Date.now();
+      const res = await subscribeToWebPush({
+        discreet: discreetNotification,
+        sessionId: activeSession,
+      });
+      pushSubscribedRef.current = res.ok;
+      setPushSubscribed(res.ok);
+      setPushReason(res.ok ? null : res.reason || "subscribe_failed");
+      if (res.ok) {
+        serverSubscribersRef.current = Math.max(1, serverSubscribersRef.current);
+        setServerPushSubscribers((prev) => Math.max(1, prev));
+      }
+    } else {
+      setPushReason(`permission_${Notification.permission}`);
     }
   }, [discreetNotification, activeSession]);
+
+  // Auto-sync Web Push subscription on load, tab focus, and Render wake-up
+  useEffect(() => {
+    void syncPushSubscription();
+
+    const handleVisible = () => {
+      if (document.visibilityState === "visible") {
+        void syncPushSubscription();
+      }
+    };
+    const handleFocus = () => {
+      void syncPushSubscription();
+    };
+
+    document.addEventListener("visibilitychange", handleVisible);
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisible);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [syncPushSubscription]);
 
   // Firebase Auth & initial Firestore load for #acronimo settings
   useEffect(() => {
@@ -207,6 +242,17 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             setSearches(data.searches || []);
             setLatestSearch(data.latest || null);
             syncConfigFromServer(data.config, false);
+            if (typeof data.pushSubscribers === "number") {
+              serverSubscribersRef.current = data.pushSubscribers;
+              setServerPushSubscribers(data.pushSubscribers);
+              if (
+                data.pushSubscribers === 0 &&
+                notificationsEnabled &&
+                Date.now() - lastPushSyncRef.current > 10000
+              ) {
+                void syncPushSubscription();
+              }
+            }
           } catch (err) {
             console.error("SSE snapshot parse error", err);
           }
@@ -249,7 +295,11 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             }
 
             // Signal feedback: Smartwatch / Push fallback when Web Push isn't subscribed yet
-            if (notificationsEnabled && newEntry.id !== lastNotifiedId && !pushSubscribedRef.current) {
+            if (
+              notificationsEnabled &&
+              newEntry.id !== lastNotifiedId &&
+              (!pushSubscribedRef.current || serverSubscribersRef.current === 0)
+            ) {
               setLastNotifiedId(newEntry.id);
               sendPeekNotification(newEntry.query, {
                 camouflaged: discreetNotification,
@@ -289,6 +339,17 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           setSearches(data.searches || []);
           setLatestSearch(data.latest || null);
           syncConfigFromServer(data.config);
+          if (typeof data.pushSubscribers === "number") {
+            serverSubscribersRef.current = data.pushSubscribers;
+            setServerPushSubscribers(data.pushSubscribers);
+            if (
+              data.pushSubscribers === 0 &&
+              notificationsEnabled &&
+              Date.now() - lastPushSyncRef.current > 10000
+            ) {
+              void syncPushSubscription();
+            }
+          }
           if (data.currentLiveQuery && data.currentLiveQuery[activeSession]) {
             setLiveTyping({
               sessionId: activeSession,
@@ -309,7 +370,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       eventSource?.close();
       clearInterval(pollInterval);
     };
-  }, [activeSession, audioEnabled, vibrateEnabled, notificationsEnabled, discreetNotification, lastSpeechId, lastNotifiedId]);
+  }, [activeSession, audioEnabled, vibrateEnabled, notificationsEnabled, discreetNotification, lastSpeechId, lastNotifiedId, syncPushSubscription]);
 
   const handleToggleNotifications = async () => {
     if (!notificationsEnabled) {
@@ -368,21 +429,38 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   };
 
   const handleTestNotification = async () => {
+    setPushFeedback("Enviando push...");
     const term = latestSearch?.query || "Pensamento Mágico";
-    await sendTestWebPush(term, discreetNotification);
+    let res = await sendTestWebPush(term, discreetNotification);
+    if (!res.ok && res.error === "No push subscribers") {
+      await syncPushSubscription();
+      res = await sendTestWebPush(term, discreetNotification);
+    }
+    if (res.ok) {
+      setPushFeedback(`Push enviado (${res.sent || 1} aparelho).`);
+    } else {
+      setPushFeedback(`Push local (${res.error || "sem inscrição no servidor"}).`);
+    }
   };
 
   const handleDelayedPushTest = () => {
     if (delayedPushCountdown !== null) return;
     let remaining = 5;
     setDelayedPushCountdown(remaining);
+    setPushFeedback("Bloqueie a tela do celular agora...");
     const term = latestSearch?.query || "Teste com Tela Bloqueada";
     const timer = setInterval(() => {
       remaining -= 1;
       if (remaining <= 0) {
         clearInterval(timer);
         setDelayedPushCountdown(null);
-        void sendTestWebPush(term, discreetNotification);
+        void sendTestWebPush(term, discreetNotification).then((res) => {
+          if (res.ok) {
+            setPushFeedback(`Push enviado (${res.sent || 1} aparelho).`);
+          } else {
+            setPushFeedback(`Falha no Push (${res.error || "sem inscrição"}).`);
+          }
+        });
       } else {
         setDelayedPushCountdown(remaining);
       }
@@ -1196,12 +1274,15 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               <>
                 <span
                   className={`text-[11px] px-2 py-0.5 rounded border ${
-                    pushSubscribed
+                    pushSubscribed && serverPushSubscribers > 0
                       ? "bg-emerald-950/60 border-emerald-800 text-emerald-300"
                       : "bg-slate-800 border-slate-700 text-slate-400"
                   }`}
+                  title={pushReason || `Inscritos no servidor: ${serverPushSubscribers}`}
                 >
-                  {pushSubscribed ? "Push Android Ativo" : "Push local"}
+                  {pushSubscribed && serverPushSubscribers > 0
+                    ? `Push Android Ativo (${serverPushSubscribers})`
+                    : `Push local${pushReason ? `: ${pushReason}` : ""}`}
                 </span>
                 <button
                   onClick={handleToggleDiscreet}
@@ -1230,6 +1311,9 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                     ? `Enviando em ${delayedPushCountdown}s...`
                     : "Testar em 5s (tela bloqueada)"}
                 </button>
+                {pushFeedback && (
+                  <span className="text-[11px] text-amber-300">{pushFeedback}</span>
+                )}
                 <span className="text-slate-700">•</span>
               </>
             )}
