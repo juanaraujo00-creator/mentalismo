@@ -143,10 +143,17 @@ async function sendWebPushNotification(
   query: string,
   entryId: string,
   options?: { customTitle?: string; force?: boolean; discreetOverride?: boolean }
-) {
-  if (!options?.force && !state.config.pushEnabled) return;
-  if (pushSubscriptions.size === 0) return;
+): Promise<{ sent: number; failed: number; lastError?: string }> {
+  if (!options?.force && !state.config.pushEnabled) {
+    return { sent: 0, failed: 0 };
+  }
+  if (pushSubscriptions.size === 0) {
+    return { sent: 0, failed: 0 };
+  }
 
+  let sent = 0;
+  let failed = 0;
+  let lastError: string | undefined;
   let removedAny = false;
   const tasks = Array.from(pushSubscriptions.entries()).map(async ([endpoint, record]) => {
     const useDiscreet =
@@ -167,7 +174,12 @@ async function sendWebPushNotification(
         TTL: 60,
         urgency: "high",
       });
+      sent += 1;
     } catch (err: any) {
+      failed += 1;
+      lastError = err?.statusCode
+        ? `HTTP ${err.statusCode}`
+        : err?.message || "Push send error";
       if (err?.statusCode === 404 || err?.statusCode === 410) {
         pushSubscriptions.delete(endpoint);
         removedAny = true;
@@ -181,6 +193,7 @@ async function sendWebPushNotification(
   if (removedAny) {
     savePushSubscriptions();
   }
+  return { sent, failed, lastError };
 }
 
 // SSE clients for real-time live push
@@ -204,6 +217,7 @@ function getPublicSnapshot() {
       currentLiveQuery: {},
       latest: state.injectEntry,
       config: state.config,
+      pushSubscribers: pushSubscriptions.size,
     };
   }
   return {
@@ -211,6 +225,7 @@ function getPublicSnapshot() {
     currentLiveQuery: state.currentLiveQuery,
     latest: state.searches[0] || null,
     config: state.config,
+    pushSubscribers: pushSubscriptions.size,
   };
 }
 
@@ -466,14 +481,27 @@ async function startServer() {
       "Pensamento Mágico";
 
     if (pushSubscriptions.size === 0) {
-      return res.status(404).json({ error: "No push subscribers" });
+      return res.status(404).json({
+        success: false,
+        sent: 0,
+        failed: 0,
+        subscribers: 0,
+        error: "No push subscribers",
+      });
     }
 
-    await sendWebPushNotification(term, "test-" + Date.now(), {
+    const result = await sendWebPushNotification(term, "test-" + Date.now(), {
       force: true,
       discreetOverride: typeof discreet === "boolean" ? discreet : undefined,
     });
-    res.json({ success: true, subscribers: pushSubscriptions.size });
+    const statusCode = result.sent > 0 ? 200 : 502;
+    res.status(statusCode).json({
+      success: result.sent > 0,
+      sent: result.sent,
+      failed: result.failed,
+      subscribers: pushSubscriptions.size,
+      error: result.lastError,
+    });
   });
 
   // Configuration update (including wordSource, push settings, and acronym settings)
