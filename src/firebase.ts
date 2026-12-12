@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut,
   type User,
 } from "firebase/auth";
@@ -106,9 +108,36 @@ export function isAuthorizedAdmin(user: User | null): boolean {
   );
 }
 
-export async function signInAdminWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export async function signInAdminWithGoogle(): Promise<User | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err: any) {
+    if (
+      (err?.code === "auth/popup-blocked" ||
+        err?.code === "auth/operation-not-supported-in-this-environment") &&
+      typeof window !== "undefined" &&
+      window.self === window.top
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function signInAdminWithRedirect(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider);
+}
+
+export async function completeRedirectSignIn(): Promise<User | null> {
+  try {
+    const res = await getRedirectResult(auth);
+    return res?.user || null;
+  } catch (err) {
+    console.warn("Redirect sign-in check error:", err);
+    return null;
+  }
 }
 
 export async function signOutAdmin(): Promise<void> {
