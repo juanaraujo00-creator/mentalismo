@@ -15,6 +15,7 @@ import {
   Check,
 } from "lucide-react";
 import { SearchEntry, LiveTypingData } from "../types";
+import { readAcronymSettingsFromCloud } from "../firebase";
 
 interface AcronimoModeProps {
   sessionId?: string;
@@ -34,120 +35,174 @@ interface WikiArticleData {
 const ACRONYM_DICTIONARY: { [letter: string]: string[] } = {
   a: [
     "Brasil", "Planeta", "Trabalho", "Amazônia", "Classificação", "Quantidades",
-    "Tratado", "Prática", "Gravidade", "Estatística", "Gramática", "Clássico",
-    "Análise", "Teatro", "Realidade", "Qualidade", "França", "Praia", "Tradição",
+    "Tratado", "Prática", "Gravidade", "Gramática", "Clássico", "Análise",
+    "Teatro", "Realidade", "Qualidade", "França", "Praia", "Tradição",
+    "Chama", "Drama", "Imagem", "Prata", "Viagem", "Quadro", "Diamante", "Cratera",
   ],
   b: [
     "Urbanização", "Tubarão", "Álbum", "Laboratório", "Robótica", "Tabela",
-    "Gabinete", "Cubo", "Sábado", "Tribunal", "Debate", "Sabor", "Hábito",
+    "Gabinete", "Cubo", "Sábado", "Debate", "Sabor", "Hábito",
+    "Tabaco", "Nobreza", "Lobo", "Submarino", "Público", "Cobertura",
+    "Ribossomo", "Sabedoria", "Cabelo", "Nebulosa",
   ],
   c: [
     "Socialismo", "Bactéria", "Sociologia", "Racionalismo", "Decisões", "Recurso",
     "Arcaico", "Vocação", "Picasso", "Escala", "Ficção", "Docente", "Secular",
-    "Tecnologia", "Pacífico", "Nacional", "Rochedo", "Seca",
+    "Tecnologia", "Pacífico", "Nacional", "Rochedo", "Seca", "Mecânica",
+    "Lucro", "Ciclo", "Vacina", "Faculdade", "Sacrifício", "Núcleo",
   ],
   d: [
     "Indústria", "Modernismo", "Medicina", "Padrão", "Radiação", "Ordem",
     "Vida", "Modelo", "Madeira", "Cidade", "Código", "Cidadão", "Rodovia",
-    "Caderno", "Pedra",
+    "Caderno", "Pedra", "Judas", "Médico", "Seda", "Federação", "Poder",
+    "Rádio", "Sede", "Rede", "Zodíaco",
   ],
   e: [
     "Meeting", "Ameaça", "Eletricidade", "Energia", "Cientista", "Presidente",
-    "Alemanha", "Poema", "Atenas", "Cinema", "Teoria", "Mente", "Guerra",
-    "Semente", "Tempo",
+    "Alemanha", "Poema", "Atenas", "Guerra", "Preto", "Crepuscular",
+    "Flecha", "Poesia", "Frente", "Eterno", "Crescimento", "Treinamento",
+    "Breve", "Areia", "Ideia", "Coelho",
   ],
   f: [
     "Informática", "Influência", "Reflexão", "Referência", "Defesa", "Software",
-    "Alfabeto", "Reforma", "Cafeína", "Perfil", "Oficina", "Efeito", "Esfera",
+    "Alfabeto", "Reforma", "Cafeína", "Esfera", "Asfalto", "Infância",
+    "Sofá", "Enfermaria", "Safira", "Cofre", "Búfalo", "Sufixo", "Tufão", "Enfeite",
   ],
   g: [
     "Região", "Organização", "Legislação", "Argentina", "Digital", "Ligação",
-    "Vigor", "Lógica", "Agosto", "Figura", "Magia", "Regra", "Migração",
+    "Vigor", "Lógica", "Figura", "Magia", "Regra", "Migração",
+    "Gigante", "Segurança", "Vigência", "Significado", "Inglês",
+    "Cogumelo", "Fogo", "Jogo", "Lago", "Fuga", "Bagagem", "Magma",
   ],
   h: [
-    "Bahia", "Bohêmio", "Teheran", "Chaminé", "Alho", "Olho", "Sahara",
-    "Brahma", "Mahatma", "Jhonson",
+    "Bahia", "Teheran", "Alho", "Olho", "Sahara", "Mahatma",
+    "Bahrain", "Cohabitação", "Inhame", "Nehru", "Kahlo", "Lehman",
+    "Tahrir", "Rihanna", "Mohawk", "Johanesburgo", "Wahhabismo",
   ],
   i: [
     "Universo", "Princípio", "Edição", "Origem", "Acidente", "Animal",
     "Amizade", "Aliança", "Clima", "Caixa", "Existe", "Emissão", "Crise",
-    "União", "Unidade",
+    "União", "Unidade", "Chiado", "Tribo", "Raiz", "Países",
+    "Química", "Ética", "Crítica", "Ácido", "Oficina", "Opinião",
   ],
   j: [
-    "Objeto", "Projeto", "Sujeito", "Rejeitado", "Feijoada", "Laje",
-    "Tijolo", "Major", "Trajeto", "Injeção",
+    "Objeto", "Sujeito", "Rejeitado", "Laje", "Tijolo", "Major", "Injeção",
+    "Adjunto", "Adjetivo", "Anjo", "Cajado", "Mojave", "Pajé",
+    "Soja", "Loja", "Beja", "Fujimori", "Tajiquistão", "Kojima", "Rijeka",
   ],
   k: [
-    "Viking", "Tokyo", "Baker", "Fokker", "Paquistão", "Sake", "Bikini",
+    "Viking", "Tokyo", "Baker", "Fokker", "Sake", "Bikini",
+    "Hakone", "Fukushima", "Dakar", "Sakura", "Poker",
+    "Yukon", "Baku", "Loki", "Nokia", "Takashi", "Mekong", "Sikkim", "Jakarta",
   ],
   l: [
     "Televisão", "Filosofia", "Política", "Religião", "Colégio", "Cilindro",
-    "Eleição", "Seleção", "Solução", "Beleza", "Cultura", "Validade", "Polícia",
+    "Seleção", "Solução", "Beleza", "Cultura", "Validade", "Polícia",
+    "Militar", "Palavra", "Salário", "Galáxia", "Malária", "Silêncio",
+    "Cálculo", "Volta", "Folha", "Bolívia", "Holanda", "Polônia",
   ],
   m: [
     "Comunicação", "Comércio", "Hemisfério", "Timbre", "Campo", "Tempo",
     "Simetria", "Almoço", "Câmara", "Demografia", "Símbolo", "Família", "Romance",
+    "Famoso", "Número", "Camada", "Semente", "Armada", "Caminho", "Memória",
+    "Humor", "Sumário", "Pomar",
   ],
   n: [
     "Conhecimento", "Linguagem", "Cinema", "Genética", "Santidade", "Fantasia",
     "Monumento", "Finanças", "Dinâmica", "Canção", "Vanguarda", "Mineral",
+    "Mundo", "Centro", "Sentido", "Ponte", "Banco", "Sonho",
+    "Vento", "Canto", "Monte", "Lenda", "Dança", "Renda",
   ],
   o: [
     "Biologia", "Geografia", "Processo", "Produção", "Clone", "Economia",
     "Amor", "Bloco", "Evolução", "Flora", "Flotilha", "Glória", "Troca",
+    "Projeto", "Viola", "Aroma", "Choque", "Crosta", "Troia",
+    "Profeta", "Slogan", "Cronologia", "Bronze",
   ],
   p: [
-    "Espaço", "Espécie", "Experiência", "Império", "Capital", "Oportunidade",
-    "Ópera", "Aplicação", "Esporte", "Japão", "Opinião", "Opção", "Capítulo",
+    "Espaço", "Espécie", "Experiência", "Império", "Capital", "Esporte",
+    "Japão", "Capítulo", "Mapa", "Copo", "Sopa", "Típico", "Rápido",
+    "Imprensa", "República", "Tópico", "Lapso", "Dupla", "Cupim",
+    "Lupus", "Vapor", "Sopro", "Papel",
   ],
   q: [
-    "Arquivo", "Arquitetura", "Pequeno", "Esquema", "Máquina", "Equipe",
-    "Líquido", "Aquário", "Esquerda",
+    "Arquivo", "Arquitetura", "Pequeno", "Esquema", "Máquina", "Líquido",
+    "Esquerda", "Inquérito", "Orquestra", "Taquara", "Requinte", "Esquina",
+    "Baqueta", "Saque", "Leque", "Paquistão", "Tequila", "Maquete",
   ],
   r: [
     "Europa", "Período", "Forma", "Carta", "Terra", "Variação",
-    "Norte", "Arte", "Corrente", "Circo", "Geração", "Marte", "Força",
+    "Norte", "Corrente", "Circo", "Geração", "Marte", "Força",
+    "Direito", "Faro", "Março", "Barco", "Porto", "Verbo", "Curso",
+    "Corpo", "Série", "Férias", "Herói", "Ouro", "Ferro", "Terno",
   ],
   s: [
     "História", "Sistema", "Pesquisa", "Museu", "Visão", "Observação",
-    "Resultado", "Costumes", "Moscou", "Asilo", "Passado", "Ensino", "Escola",
+    "Resultado", "Costumes", "Moscou", "Passado", "Ensino", "Física",
+    "Música", "Pessoal", "Básico", "Desenho", "Justiça", "Mestre",
+    "Rosto", "Fósforo", "Bossa", "Pássaro", "Leste", "Oeste",
   ],
   t: [
     "Artigo", "Natureza", "Estudo", "Literatura", "Autor", "Metodologia",
-    "Categoria", "Outono", "Fator", "Ator", "Setor", "Motor", "Fato",
+    "Categoria", "Outono", "Fator", "Setor", "Motor", "Fato",
+    "Estatística", "Futuro", "Metal", "Voto", "Rota", "Nota", "Mito",
+    "Ritmo", "Letra", "Pátria", "Sétimo", "Arte", "Gato", "Rato",
   ],
   u: [
     "Educação", "Equilíbrio", "Atuação", "Saúde", "Reunião", "Fauna",
-    "Saudade", "Causa", "Flauta", "Naufrágio", "Mundo", "Turismo", "Música",
+    "Saudade", "Causa", "Naufrágio", "Pauta", "Roupa", "Agudo", "Baú",
+    "Feudalismo", "Neutro", "Pluto", "Chuva", "Fruto", "Grua",
+    "Acústica", "Bruxa",
   ],
   v: [
     "Invenção", "Divisão", "Novidade", "Advogado", "Investigação", "Governo",
-    "Alvo", "Levantamento", "Evento", "Revolução", "Árvore", "Ouvinte", "Nuvem",
+    "Alvo", "Levantamento", "Revolução", "Árvore", "Ouvinte", "Nuvem",
+    "Livro", "Navio", "Neve", "Povo", "Nível", "Jovem",
+    "Luva", "Favor", "Cavalo", "Lavoura", "Pavão", "Dívida",
   ],
   w: [
-    "Newton", "Hawaii", "Bowie", "Lawrence", "Darwin", "Show", "Download",
+    "Newton", "Hawaii", "Bowie", "Lawrence", "Download",
+    "Kuwait", "Sawyer", "Townsend", "Newark", "Lowell",
+    "Oswald", "Soweto", "Lewis", "Howard", "Dawkins", "Dawson", "Hawking",
   ],
   x: [
-    "Texto", "Fixação", "Maxwell", "Exemplo", "Oxford", "Sexo", "Próximo",
-    "Taxonomia", "Exame", "Extra",
+    "Texto", "Fixação", "Maxwell", "Tóxico", "Sexo", "Taxonomia",
+    "México", "Luxo", "Lixo", "Boxe", "Hexágono", "Nexos",
+    "Toxina", "Rixa", "Píxel", "Sexta", "Saxe", "Saxofone", "Roxa", "Luxúria",
   ],
   y: [
-    "Python", "Sydney", "Ryan", "Hidrogênio", "Cyber", "Byte", "Kayak",
+    "Kayak", "Maya", "Goya", "Haydn", "Ceylon", "Taylor", "Neymar",
+    "Reyes", "Krypton", "Mayan", "Geyser", "Bayern", "Joyce",
+    "Boycott", "Leyden", "Soyuz", "Toyota",
   ],
   z: [
     "Gazeta", "Bazar", "Dezembro", "Reza", "Fuzil", "Razão", "Cozimento",
-    "Vazio", "Lazer", "Azeite", "Cozinha",
+    "Vazio", "Lazer", "Cozinha", "Mazurca", "Bazuca", "Vozes", "Luzes",
+    "Paz", "Fez", "Dizer", "Fazer", "Nazaré", "Bizâncio", "Tez", "Giz", "Sazonal", "Mozart",
   ],
 };
 
-// Clean accents helper to extract letter
-function cleanChar(char: string): string {
-  if (!char) return "c";
-  const normalized = char
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-  return /^[a-z]$/.test(normalized) ? normalized : "c";
+// Deterministic shuffle so each article/step distributes different links without flickering on re-render
+function pickDeterministicPool(pool: string[], seedStr: string, needed: number): string[] {
+  const unique = Array.from(new Set(pool));
+  let hash = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    hash ^= seedStr.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const arr = [...unique];
+  for (let i = arr.length - 1; i > 0; i--) {
+    hash ^= hash << 13;
+    hash ^= hash >>> 17;
+    hash ^= hash << 5;
+    const j = (hash >>> 0) % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  const result: string[] = [];
+  for (let i = 0; i < needed; i++) {
+    result.push(arr[i % arr.length]);
+  }
+  return result;
 }
 
 // Check if a word has 3rd letter equal to target
@@ -184,6 +239,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
   const maskedPrefixRef = useRef<string>('');
   const systemWordRef = useRef<string>('');
   const localWordLockedRef = useRef<boolean>(false);
+  const cloudConfigLoadedRef = useRef<boolean>(false);
 
   // Secret Triple tap on logo
   const logoTapCountRef = useRef<number>(0);
@@ -194,11 +250,13 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
       const res = await fetch("/api/searches");
       if (res.ok) {
         const data = await res.json();
-        if (typeof data.config?.acronymPresetKeyword === "string") {
-          setPresetKeyword(data.config.acronymPresetKeyword);
-        }
-        if (typeof data.config?.acronymMaskedText === "string" && data.config.acronymMaskedText.trim()) {
-          setMaskedCoverText(data.config.acronymMaskedText);
+        if (!cloudConfigLoadedRef.current) {
+          if (typeof data.config?.acronymPresetKeyword === "string") {
+            setPresetKeyword(data.config.acronymPresetKeyword);
+          }
+          if (typeof data.config?.acronymMaskedText === "string" && data.config.acronymMaskedText.trim()) {
+            setMaskedCoverText(data.config.acronymMaskedText);
+          }
         }
         const latestQuery = typeof data.latest?.query === "string" ? data.latest.query.trim() : "";
         const liveQuery =
@@ -235,6 +293,15 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
       }
     };
 
+    void readAcronymSettingsFromCloud()
+      .then((cloudCfg) => {
+        if (isCancelled || !cloudCfg) return;
+        cloudConfigLoadedRef.current = true;
+        setPresetKeyword(cloudCfg.presetKeyword);
+        setMaskedCoverText(cloudCfg.maskedText);
+      })
+      .catch(() => {});
+
     void fetchFreshSystemWord().then((resolved) => {
       if (!isCancelled && resolved) {
         applySystemWordIfUnlocked(resolved);
@@ -248,11 +315,13 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
           try {
             const data = JSON.parse(e.data);
             if (isCancelled) return;
-            if (typeof data.config?.acronymPresetKeyword === "string") {
-              setPresetKeyword(data.config.acronymPresetKeyword);
-            }
-            if (typeof data.config?.acronymMaskedText === "string" && data.config.acronymMaskedText.trim()) {
-              setMaskedCoverText(data.config.acronymMaskedText);
+            if (!cloudConfigLoadedRef.current) {
+              if (typeof data.config?.acronymPresetKeyword === "string") {
+                setPresetKeyword(data.config.acronymPresetKeyword);
+              }
+              if (typeof data.config?.acronymMaskedText === "string" && data.config.acronymMaskedText.trim()) {
+                setMaskedCoverText(data.config.acronymMaskedText);
+              }
             }
             const latestQuery = typeof data.latest?.query === "string" ? data.latest.query.trim() : "";
             const liveQuery =
@@ -609,7 +678,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     return text.replace(/<[^>]+>/g, "").trim();
   };
 
-  // Build Paragraphs with Natural Hyperlinks (All with 3rd letter === targetChar)
+  // Build Rich Authentic Wikipedia Article with Natural Hyperlinks (100% with 3rd letter === targetChar)
   const renderInteractiveContent = () => {
     const rawExtract = cleanHtmlTags(
       articleData?.extract ||
@@ -626,112 +695,108 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
       }
     }
 
-    // Pool of available 3rd-letter matching words
-    const availablePool = ACRONYM_DICTIONARY[targetChar] || [
-      "Socialismo", "Bactéria", "Sociologia", "Racionalismo",
+    // Pool of available 3rd-letter matching words (strictly verified)
+    const rawPool = ACRONYM_DICTIONARY[targetChar] || [
+      "Socialismo", "Bactéria", "Sociologia", "Racionalismo", "Tecnologia", "Economia",
     ];
+    const verifiedPool = rawPool.filter((w) => isThirdLetter(w, targetChar));
+    const safePool = verifiedPool.length > 0 ? verifiedPool : rawPool;
 
-    // Pick 4-6 distinct words from pool
-    const selectedKeywords = availablePool.slice(0, 6);
+    // Pick 25 slots deterministically across the article so it looks richly linked like real Wikipedia
+    const w = pickDeterministicPool(
+      safePool,
+      `${targetChar}-${currentStep}-${cleanTitle}`,
+      25
+    );
+    const uniqueSeeAlso = Array.from(new Set(w.slice(15, 23)));
+    const uniqueCategories = Array.from(new Set(w.slice(21, 25)));
+
+    const renderLink = (term: string, key?: string | number) => (
+      <a
+        key={key}
+        href="#"
+        onClick={(e) => handleHyperlinkClick(term, e)}
+        className="text-[#3366cc] hover:underline cursor-pointer"
+        title={term}
+      >
+        {term}
+      </a>
+    );
 
     return (
       <div className="space-y-4 text-slate-800 text-[15px] sm:text-base leading-relaxed font-serif">
-        {/* Paragraph 1: Real Wikipedia extract */}
+        {/* Paragraph 1: Real Wikipedia extract + natural cross-reference links */}
         <p className="leading-relaxed">
           <strong className="font-bold text-slate-900">{cleanTitle}</strong>
-          {formattedLead ? ` ${formattedLead}` : " é amplamente documentado no acervo enciclopédico."}
+          {formattedLead ? ` ${formattedLead}` : " é amplamente documentado no acervo enciclopédico."} Em estudos comparativos, sua compreensão frequentemente envolve conceitos de{" "}
+          {renderLink(w[0])}, {renderLink(w[1])} e {renderLink(w[2])}, além de conexões diretas com {renderLink(w[3])}.[1]
         </p>
 
-        {/* Paragraph 2: Encyclopedic context naturally weaving in the target links */}
-        <p className="leading-relaxed">
-          Ao longo do desenvolvimento moderno, as correlações teóricas integraram estudos fundamentais sobre{" "}
-          <a
-            href="#"
-            onClick={(e) => handleHyperlinkClick(selectedKeywords[0] || "Socialismo", e)}
-            className="text-[#3366cc] hover:underline cursor-pointer font-medium"
-            title={selectedKeywords[0]}
-          >
-            {selectedKeywords[0] || "Socialismo"}
-          </a>{" "}
-          e suas diversas aplicações metodológicas.[1] A estruturação formal também estabeleceu diálogos profundos com{" "}
-          <a
-            href="#"
-            onClick={(e) => handleHyperlinkClick(selectedKeywords[1] || "Bactéria", e)}
-            className="text-[#3366cc] hover:underline cursor-pointer font-medium"
-            title={selectedKeywords[1]}
-          >
-            {selectedKeywords[1] || "Bactéria"}
-          </a>
-          , consolidando parâmetros que influenciaram publicações acadêmicas em escala global.[2]
-        </p>
+        {/* Authentic Wikipedia Table of Contents (Índice) */}
+        <div className="inline-block bg-[#f8f9fa] border border-[#a2a9b1] px-4 py-3 rounded-xs text-xs font-sans my-2 min-w-[210px]">
+          <p className="font-bold text-center text-slate-900 mb-1.5">Índice</p>
+          <ol className="space-y-1 text-[#3366cc]">
+            <li>1 <span className="text-slate-700">Contexto e definição</span></li>
+            <li>2 <span className="text-slate-700">História e influências</span></li>
+            <li>3 <span className="text-slate-700">Aplicações e impacto</span></li>
+            <li>4 <span className="text-slate-700">Ver também</span></li>
+            <li>5 <span className="text-slate-700">Referências</span></li>
+          </ol>
+        </div>
 
-        {/* Subheading: História e Influências */}
-        <div className="border-b border-slate-300 pt-3 pb-1">
+        {/* Section 1: Contexto e definição */}
+        <div className="border-b border-slate-300 pt-2 pb-1">
           <h2 className="text-xl sm:text-2xl font-serif text-slate-900 font-normal">
-            História e Influências
+            Contexto e definição
           </h2>
         </div>
 
-        {/* Paragraph 3 */}
         <p className="leading-relaxed">
-          Documentos preservados indicam que os primeiros debates foram amplamente registrados por pesquisadores dedicados à{" "}
-          <a
-            href="#"
-            onClick={(e) => handleHyperlinkClick(selectedKeywords[2] || "Sociologia", e)}
-            className="text-[#3366cc] hover:underline cursor-pointer font-medium"
-            title={selectedKeywords[2]}
-          >
-            {selectedKeywords[2] || "Sociologia"}
-          </a>
-          . Essas investigações permitiram formular hipóteses ligadas ao{" "}
-          <a
-            href="#"
-            onClick={(e) => handleHyperlinkClick(selectedKeywords[3] || "Racionalismo", e)}
-            className="text-[#3366cc] hover:underline cursor-pointer font-medium"
-            title={selectedKeywords[3]}
-          >
-            {selectedKeywords[3] || "Racionalismo"}
-          </a>
-          , destacando princípios indispensáveis para a compreensão do fenômeno.[3]
+          Ao longo do desenvolvimento moderno, as correlações teóricas integraram estudos fundamentais sobre{" "}
+          {renderLink(w[4])} e suas diversas aplicações metodológicas ligadas à {renderLink(w[5])}.[2] A estruturação formal também estabeleceu diálogos profundos com{" "}
+          {renderLink(w[6])} e {renderLink(w[7])}, consolidando parâmetros que influenciaram publicações acadêmicas e manuais de referência em escala internacional.[3]
         </p>
 
-        {/* Paragraph 4 if more terms available */}
-        {selectedKeywords.length >= 5 && (
-          <p className="leading-relaxed">
-            Na contemporaneidade, novas abordagens continuam a explorar conexões essenciais com{" "}
-            <a
-              href="#"
-              onClick={(e) => handleHyperlinkClick(selectedKeywords[4], e)}
-              className="text-[#3366cc] hover:underline cursor-pointer font-medium"
-              title={selectedKeywords[4]}
-            >
-              {selectedKeywords[4]}
-            </a>
-            {selectedKeywords[5] && (
-              <>
-                {" "}e análises centradas em{" "}
-                <a
-                  href="#"
-                  onClick={(e) => handleHyperlinkClick(selectedKeywords[5], e)}
-                  className="text-[#3366cc] hover:underline cursor-pointer font-medium"
-                  title={selectedKeywords[5]}
-                >
-                  {selectedKeywords[5]}
-                </a>
-              </>
-            )}
-            , promovendo debates interdisciplinares contínuos.[4]
-          </p>
-        )}
+        {/* Section 2: História e influências */}
+        <div className="border-b border-slate-300 pt-3 pb-1">
+          <h2 className="text-xl sm:text-2xl font-serif text-slate-900 font-normal">
+            História e influências
+          </h2>
+        </div>
 
-        {/* Section: Ver também */}
+        <p className="leading-relaxed">
+          Documentos preservados indicam que os primeiros debates foram amplamente registrados por pesquisadores dedicados à{" "}
+          {renderLink(w[8])} e ao estudo de {renderLink(w[9])}. Essas investigações permitiram formular hipóteses associadas ao{" "}
+          {renderLink(w[10])}, destacando princípios indispensáveis para diferenciar abordagens clássicas de correntes centradas em{" "}
+          {renderLink(w[11])}.[4]
+        </p>
+
+        <p className="leading-relaxed">
+          Durante o século XX, a consolidação de núcleos voltados para {renderLink(w[12])} ampliou o intercâmbio entre diferentes tradições de pesquisa, aproximando temas de{" "}
+          {renderLink(w[13])} das discussões sobre {renderLink(w[14])}.[5]
+        </p>
+
+        {/* Section 3: Aplicações e impacto */}
+        <div className="border-b border-slate-300 pt-3 pb-1">
+          <h2 className="text-xl sm:text-2xl font-serif text-slate-900 font-normal">
+            Aplicações e impacto
+          </h2>
+        </div>
+
+        <p className="leading-relaxed">
+          Na contemporaneidade, novas abordagens continuam a explorar conexões essenciais com{" "}
+          {renderLink(w[15])} e análises centradas em {renderLink(w[16])}. Projetos interdisciplinares costumam articular fundamentos de{" "}
+          {renderLink(w[17])} com ferramentas ligadas à {renderLink(w[18])}, mantendo o tema relevante em currículos e publicações especializadas.[6]
+        </p>
+
+        {/* Section 4: Ver também */}
         <div className="border-b border-slate-300 pt-4 pb-1">
           <h2 className="text-lg sm:text-xl font-serif text-slate-900 font-normal">
             Ver também
           </h2>
         </div>
-        <ul className="list-disc list-inside space-y-1 text-[#3366cc]">
-          {selectedKeywords.map((item, idx) => (
+        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-[#3366cc]">
+          {uniqueSeeAlso.map((item, idx) => (
             <li key={idx}>
               <a
                 href="#"
@@ -744,7 +809,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
           ))}
         </ul>
 
-        {/* Section: Referências */}
+        {/* Section 5: Referências */}
         <div className="border-b border-slate-300 pt-4 pb-1">
           <h2 className="text-lg sm:text-xl font-serif text-slate-900 font-normal">
             Referências
@@ -754,8 +819,21 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
           <li>Enciclopédia Universal, Volume IV, p. 112-118 (2019).</li>
           <li>Revista Brasileira de Estudos Contemporâneos, Edição 45 (2021).</li>
           <li>Arquivos de Filosofia e Ciência Aplicada, Artigo 19 (2020).</li>
+          <li>Anais do Simpósio Internacional de Pesquisa Documental (2022).</li>
           <li>Dicionário Histórico e Temático Internacional (2023).</li>
+          <li>Cadernos de Metodologia e Síntese Enciclopédica (2024).</li>
         </ol>
+
+        {/* Wikipedia Categories Bar */}
+        <div className="bg-[#f8f9fa] border border-[#a2a9b1] px-3 py-2 rounded-xs text-xs font-sans flex flex-wrap items-center gap-x-2 gap-y-1 mt-4">
+          <span className="font-semibold text-[#54595d]">Categorias:</span>
+          {uniqueCategories.map((cat, idx) => (
+            <React.Fragment key={cat}>
+              {idx > 0 && <span className="text-[#a2a9b1]">|</span>}
+              {renderLink(cat)}
+            </React.Fragment>
+          ))}
+        </div>
       </div>
     );
   };

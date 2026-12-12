@@ -43,7 +43,21 @@ import {
   Download,
   MessageSquare,
   SlidersHorizontal,
+  Cloud,
+  CloudOff,
+  LogOut,
+  CheckCircle2,
 } from "lucide-react";
+import { onAuthStateChanged, type User } from "firebase/auth";
+import {
+  ADMIN_EMAIL,
+  auth,
+  isAuthorizedAdmin,
+  readAcronymSettingsFromCloud,
+  saveAcronymSettingsToCloud,
+  signInAdminWithGoogle,
+  signOutAdmin,
+} from "../firebase";
 
 interface MagicianDashboardProps {
   onSwitchToSpectator: () => void;
@@ -83,8 +97,14 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const [isUpdatingSource, setIsUpdatingSource] = useState(false);
   const [acronymPresetKeyword, setAcronymPresetKeyword] = useState("");
   const [acronymMaskedText, setAcronymMaskedText] = useState("História do Brasil");
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [cloudSaveStatus, setCloudSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [cloudErrorMsg, setCloudErrorMsg] = useState<string | null>(null);
   const pushSubscribedRef = useRef(false);
   const lastAcronymEditRef = useRef<number>(0);
+  const cloudLoadedRef = useRef(false);
+  const cloudSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCloudSavedRef = useRef<string>("");
 
   const spectatorUrl = getPublicAppUrl(`?s=${activeSession}`);
   const predictionUrl = getPublicAppUrl(`?s=${activeSession}#previsao`);
@@ -109,16 +129,53 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     }
   }, [discreetNotification, activeSession]);
 
+  // Firebase Auth & initial Firestore load for #acronimo settings
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+    });
+
+    let cancelled = false;
+    void readAcronymSettingsFromCloud()
+      .then((cloudCfg) => {
+        if (cancelled || !cloudCfg) return;
+        cloudLoadedRef.current = true;
+        lastCloudSavedRef.current = JSON.stringify({
+          p: cloudCfg.presetKeyword,
+          m: cloudCfg.maskedText,
+        });
+        setAcronymPresetKeyword(cloudCfg.presetKeyword);
+        setAcronymMaskedText(cloudCfg.maskedText);
+        setCloudSaveStatus("saved");
+        lastAcronymEditRef.current = Date.now();
+        void fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            acronymPresetKeyword: cloudCfg.presetKeyword,
+            acronymMaskedText: cloudCfg.maskedText,
+          }),
+        }).catch(() => {});
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unsubAuth();
+      if (cloudSaveTimerRef.current) clearTimeout(cloudSaveTimerRef.current);
+    };
+  }, []);
+
   // Connect to Real-Time SSE Stream + Polling Fallback
   useEffect(() => {
     let eventSource: EventSource | null = null;
 
-    const syncConfigFromServer = (cfg: any) => {
+    const syncConfigFromServer = (cfg: any, isExplicitUpdate = false) => {
       if (!cfg) return;
       if (cfg.wordSource) {
         setWordSource(cfg.wordSource);
       }
-      if (Date.now() - lastAcronymEditRef.current > 3000) {
+      if ((isExplicitUpdate || !cloudLoadedRef.current) && Date.now() - lastAcronymEditRef.current > 3000) {
         if (typeof cfg.acronymPresetKeyword === "string") {
           setAcronymPresetKeyword(cfg.acronymPresetKeyword);
         }
@@ -141,7 +198,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             const data = JSON.parse(e.data);
             setSearches(data.searches || []);
             setLatestSearch(data.latest || null);
-            syncConfigFromServer(data.config);
+            syncConfigFromServer(data.config, false);
           } catch (err) {
             console.error("SSE snapshot parse error", err);
           }
@@ -150,7 +207,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         eventSource.addEventListener("configUpdate", (e) => {
           try {
             const cfg = JSON.parse(e.data);
-            syncConfigFromServer(cfg);
+            syncConfigFromServer(cfg, true);
           } catch {}
         });
 
@@ -324,7 +381,36 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     }, 1000);
   };
 
-  const pushAcronymConfig = async (nextPreset: string, nextMasked: string) => {
+  const saveToCloudNow = async (nextPreset: string, nextMasked: string) => {
+    if (!isAuthorizedAdmin(auth.currentUser)) return;
+    const cleanPreset = nextPreset.trim().slice(0, 100);
+    const cleanMasked = nextMasked.trim().slice(0, 200) || "História do Brasil";
+    const key = JSON.stringify({ p: cleanPreset, m: cleanMasked });
+    if (key === lastCloudSavedRef.current) return;
+
+    setCloudSaveStatus("saving");
+    setCloudErrorMsg(null);
+    try {
+      const res = await saveAcronymSettingsToCloud(cleanPreset, cleanMasked);
+      if (res.ok) {
+        lastCloudSavedRef.current = key;
+        cloudLoadedRef.current = true;
+        setCloudSaveStatus("saved");
+      } else {
+        setCloudSaveStatus("error");
+        setCloudErrorMsg("Faça login com a conta autorizada para salvar na nuvem.");
+      }
+    } catch {
+      setCloudSaveStatus("error");
+      setCloudErrorMsg("Não foi possível salvar na nuvem.");
+    }
+  };
+
+  const pushAcronymConfig = async (
+    nextPreset: string,
+    nextMasked: string,
+    immediateCloud = false
+  ) => {
     lastAcronymEditRef.current = Date.now();
     try {
       await fetch("/api/config", {
@@ -337,6 +423,55 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       });
     } catch {
       // ignore
+    }
+
+    if (!isAuthorizedAdmin(auth.currentUser)) return;
+    if (cloudSaveTimerRef.current) clearTimeout(cloudSaveTimerRef.current);
+    if (immediateCloud) {
+      void saveToCloudNow(nextPreset, nextMasked);
+    } else {
+      setCloudSaveStatus("saving");
+      cloudSaveTimerRef.current = setTimeout(() => {
+        void saveToCloudNow(nextPreset, nextMasked);
+      }, 1200);
+    }
+  };
+
+  const handleConnectGoogleCloud = async () => {
+    setCloudErrorMsg(null);
+    try {
+      const user = await signInAdminWithGoogle();
+      setFirebaseUser(user);
+      if (!isAuthorizedAdmin(user)) {
+        setCloudSaveStatus("error");
+        setCloudErrorMsg(`Entre com a conta ${ADMIN_EMAIL} para salvar na nuvem.`);
+        return;
+      }
+      if (!cloudLoadedRef.current || lastAcronymEditRef.current > 0) {
+        await saveToCloudNow(acronymPresetKeyword, acronymMaskedText);
+      } else {
+        const existing = await readAcronymSettingsFromCloud();
+        if (existing) {
+          cloudLoadedRef.current = true;
+          lastCloudSavedRef.current = JSON.stringify({
+            p: existing.presetKeyword,
+            m: existing.maskedText,
+          });
+          setAcronymPresetKeyword(existing.presetKeyword);
+          setAcronymMaskedText(existing.maskedText);
+          setCloudSaveStatus("saved");
+        } else {
+          await saveToCloudNow(acronymPresetKeyword, acronymMaskedText);
+        }
+      }
+    } catch (err: any) {
+      if (err?.code === "auth/unauthorized-domain") {
+        setCloudErrorMsg(
+          "Domínio não autorizado no Firebase Auth. Adicione este domínio em Authentication > Settings > Authorized domains."
+        );
+      } else {
+        setCloudErrorMsg("Login cancelado ou bloqueado pelo navegador.");
+      }
     }
   };
 
@@ -814,6 +949,79 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               </div>
             </div>
 
+            {/* Firebase Cloud Persistence Bar */}
+            <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                    isAuthorizedAdmin(firebaseUser)
+                      ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                      : "bg-slate-800/80 border-slate-700 text-slate-400"
+                  }`}
+                >
+                  {isAuthorizedAdmin(firebaseUser) ? <Cloud size={18} /> : <CloudOff size={18} />}
+                </div>
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-white">
+                      {isAuthorizedAdmin(firebaseUser)
+                        ? "Sincronizado na nuvem (Firebase)"
+                        : "Salvar na nuvem (Firebase)"}
+                    </span>
+                    {isAuthorizedAdmin(firebaseUser) && cloudSaveStatus === "saving" && (
+                      <span className="text-[11px] text-amber-300">Salvando...</span>
+                    )}
+                    {isAuthorizedAdmin(firebaseUser) && cloudSaveStatus === "saved" && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
+                        <CheckCircle2 size={12} /> Salvo
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    {isAuthorizedAdmin(firebaseUser)
+                      ? `Conectado como ${firebaseUser?.email}. Suas alterações ficam salvas mesmo se o Render hibernar.`
+                      : "Conecte sua conta Google (1 vez) para que seu texto nunca volte ao padrão quando o Render hibernar."}
+                  </p>
+                  {cloudErrorMsg && (
+                    <p className="text-[11px] text-rose-400">{cloudErrorMsg}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="shrink-0">
+                {firebaseUser ? (
+                  <div className="flex items-center gap-2">
+                    {!isAuthorizedAdmin(firebaseUser) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleConnectGoogleCloud()}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition cursor-pointer"
+                      >
+                        Trocar conta
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void signOutAdmin()}
+                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium flex items-center gap-1.5 border border-slate-700 transition cursor-pointer"
+                      title="Sair da conta Google"
+                    >
+                      <LogOut size={13} />
+                      <span>Sair</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectGoogleCloud()}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer shadow-sm"
+                  >
+                    Conectar Google
+                  </button>
+                )}
+              </div>
+            </div>
+
             {/* Predefined Keyword */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -828,7 +1036,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                     type="button"
                     onClick={() => {
                       setAcronymPresetKeyword("");
-                      void pushAcronymConfig("", acronymMaskedText);
+                      void pushAcronymConfig("", acronymMaskedText, true);
                     }}
                     className="text-xs text-rose-400 hover:text-rose-300 font-medium cursor-pointer"
                   >
@@ -840,10 +1048,14 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                 id="acronym-preset-keyword"
                 type="text"
                 value={acronymPresetKeyword}
+                maxLength={100}
                 onChange={(e) => {
                   const val = e.target.value;
                   setAcronymPresetKeyword(val);
-                  void pushAcronymConfig(val, acronymMaskedText);
+                  void pushAcronymConfig(val, acronymMaskedText, false);
+                }}
+                onBlur={() => {
+                  void pushAcronymConfig(acronymPresetKeyword, acronymMaskedText, true);
                 }}
                 placeholder="Ex: CAVALO (deixe vazio para usar '.' ou digitação mascarada)"
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none focus:border-amber-500 transition"
@@ -883,10 +1095,14 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                 id="acronym-masked-text"
                 type="text"
                 value={acronymMaskedText}
+                maxLength={200}
                 onChange={(e) => {
                   const val = e.target.value;
                   setAcronymMaskedText(val);
-                  void pushAcronymConfig(acronymPresetKeyword, val);
+                  void pushAcronymConfig(acronymPresetKeyword, val, false);
+                }}
+                onBlur={() => {
+                  void pushAcronymConfig(acronymPresetKeyword, acronymMaskedText, true);
                 }}
                 placeholder="Ex: História do Brasil"
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none focus:border-emerald-500 transition"
@@ -898,7 +1114,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                     type="button"
                     onClick={() => {
                       setAcronymMaskedText(preset);
-                      void pushAcronymConfig(acronymPresetKeyword, preset);
+                      void pushAcronymConfig(acronymPresetKeyword, preset, true);
                     }}
                     className={`px-2.5 py-1 rounded-lg text-xs border transition cursor-pointer ${
                       acronymMaskedText === preset
