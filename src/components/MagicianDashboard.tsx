@@ -14,7 +14,13 @@ import { SmartwatchModal } from "./SmartwatchModal";
 import { PredictionQRModal } from "./PredictionQRModal";
 import { getPublicAppUrl } from "../utils/urls";
 import { triggerHapticFeedback, speakSecretText } from "../utils/magicSignals";
-import { requestNotificationPermission, sendPeekNotification } from "../utils/notifications";
+import {
+  requestNotificationPermission,
+  sendPeekNotification,
+  subscribeToWebPush,
+  unsubscribeFromWebPush,
+  sendTestWebPush,
+} from "../utils/notifications";
 import {
   Eye,
   Calculator,
@@ -25,22 +31,18 @@ import {
   Volume2,
   VolumeX,
   Vibrate,
-  ExternalLink,
   RefreshCw,
   Sparkles,
   Send,
   Zap,
   Globe,
-  Settings,
-  Bell,
-  BellOff,
   Watch,
-  Check,
   Wand2,
   PenTool,
   BookOpen,
   Download,
   MessageSquare,
+  SlidersHorizontal,
 } from "lucide-react";
 
 interface MagicianDashboardProps {
@@ -61,30 +63,70 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const [isSmartwatchModalOpen, setIsSmartwatchModalOpen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [vibrateEnabled, setVibrateEnabled] = useState(true);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
-  const [discreetNotification, setDiscreetNotification] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    const saved = localStorage.getItem("magic_push_enabled");
+    if (saved === "false") return false;
+    return "Notification" in window && Notification.permission === "granted";
+  });
+  const [discreetNotification, setDiscreetNotification] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("magic_push_discreet") === "true";
+  });
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [delayedPushCountdown, setDelayedPushCountdown] = useState<number | null>(null);
   const [activeSession, setActiveSession] = useState("default");
   const [testSearchInput, setTestSearchInput] = useState("");
   const [lastSpeechId, setLastSpeechId] = useState("");
   const [lastNotifiedId, setLastNotifiedId] = useState("");
   const [wordSource, setWordSource] = useState<"internal" | "inject">("inject");
   const [isUpdatingSource, setIsUpdatingSource] = useState(false);
+  const [acronymPresetKeyword, setAcronymPresetKeyword] = useState("");
+  const [acronymMaskedText, setAcronymMaskedText] = useState("História do Brasil");
+  const pushSubscribedRef = useRef(false);
+  const lastAcronymEditRef = useRef<number>(0);
 
   const spectatorUrl = getPublicAppUrl(`?s=${activeSession}`);
   const predictionUrl = getPublicAppUrl(`?s=${activeSession}#previsao`);
 
-  // Check initial notification permission
+  // Auto-sync Web Push subscription on load / Render wake-up when permission is granted & enabled by default
   useEffect(() => {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      if (Notification.permission === "granted") {
-        setNotificationsEnabled(true);
-      }
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    const savedPref = localStorage.getItem("magic_push_enabled");
+    if (Notification.permission === "granted" && savedPref !== "false") {
+      setNotificationsEnabled(true);
+      void subscribeToWebPush({
+        discreet: discreetNotification,
+        sessionId: activeSession,
+      }).then((res) => {
+        pushSubscribedRef.current = res.ok;
+        setPushSubscribed(res.ok);
+      });
+    } else if (savedPref === "false") {
+      setNotificationsEnabled(false);
+      pushSubscribedRef.current = false;
+      setPushSubscribed(false);
     }
-  }, []);
+  }, [discreetNotification, activeSession]);
 
   // Connect to Real-Time SSE Stream + Polling Fallback
   useEffect(() => {
     let eventSource: EventSource | null = null;
+
+    const syncConfigFromServer = (cfg: any) => {
+      if (!cfg) return;
+      if (cfg.wordSource) {
+        setWordSource(cfg.wordSource);
+      }
+      if (Date.now() - lastAcronymEditRef.current > 3000) {
+        if (typeof cfg.acronymPresetKeyword === "string") {
+          setAcronymPresetKeyword(cfg.acronymPresetKeyword);
+        }
+        if (typeof cfg.acronymMaskedText === "string" && cfg.acronymMaskedText.trim()) {
+          setAcronymMaskedText(cfg.acronymMaskedText);
+        }
+      }
+    };
 
     const connectSSE = () => {
       try {
@@ -99,9 +141,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             const data = JSON.parse(e.data);
             setSearches(data.searches || []);
             setLatestSearch(data.latest || null);
-            if (data.config?.wordSource) {
-              setWordSource(data.config.wordSource);
-            }
+            syncConfigFromServer(data.config);
           } catch (err) {
             console.error("SSE snapshot parse error", err);
           }
@@ -110,9 +150,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         eventSource.addEventListener("configUpdate", (e) => {
           try {
             const cfg = JSON.parse(e.data);
-            if (cfg?.wordSource) {
-              setWordSource(cfg.wordSource);
-            }
+            syncConfigFromServer(cfg);
           } catch {}
         });
 
@@ -145,17 +183,20 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               speakSecretText(`Pesquisa: ${newEntry.query}`);
             }
 
-            // Signal feedback: Smartwatch / Push Notification
-            if (notificationsEnabled && newEntry.id !== lastNotifiedId) {
+            // Signal feedback: Smartwatch / Push fallback when Web Push isn't subscribed yet
+            if (notificationsEnabled && newEntry.id !== lastNotifiedId && !pushSubscribedRef.current) {
               setLastNotifiedId(newEntry.id);
-              sendPeekNotification(newEntry.query, { camouflaged: discreetNotification });
+              sendPeekNotification(newEntry.query, {
+                camouflaged: discreetNotification,
+                entryId: newEntry.id,
+              });
             }
           } catch (err) {
             console.error("SSE newSearch parse error", err);
           }
         });
 
-        eventSource.addEventListener("cleared", (e) => {
+        eventSource.addEventListener("cleared", () => {
           setSearches([]);
           setLatestSearch(null);
           setLiveTyping(null);
@@ -182,9 +223,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           const data = await res.json();
           setSearches(data.searches || []);
           setLatestSearch(data.latest || null);
-          if (data.config?.wordSource) {
-            setWordSource(data.config.wordSource);
-          }
+          syncConfigFromServer(data.config);
           if (data.currentLiveQuery && data.currentLiveQuery[activeSession]) {
             setLiveTyping({
               sessionId: activeSession,
@@ -211,25 +250,94 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     if (!notificationsEnabled) {
       const res = await requestNotificationPermission();
       if (res.granted) {
+        localStorage.setItem("magic_push_enabled", "true");
         setNotificationsEnabled(true);
-        sendPeekNotification("Notificações para Smartwatch ativadas com sucesso!", {
+        const subRes = await subscribeToWebPush({
+          discreet: discreetNotification,
+          sessionId: activeSession,
+        });
+        pushSubscribedRef.current = subRes.ok;
+        setPushSubscribed(subRes.ok);
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pushEnabled: true, pushDiscreet: discreetNotification }),
+        }).catch(() => {});
+
+        sendPeekNotification("Notificações Web Push ativadas!", {
           camouflaged: false,
           customTitle: "⌚ Smartwatch Conectado",
         });
       } else {
-        // Open guidance modal for iOS or blocked permissions
+        // Open guidance modal for blocked permissions
         setIsSmartwatchModalOpen(true);
       }
     } else {
+      localStorage.setItem("magic_push_enabled", "false");
       setNotificationsEnabled(false);
+      pushSubscribedRef.current = false;
+      setPushSubscribed(false);
+      await unsubscribeFromWebPush();
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pushEnabled: false }),
+      }).catch(() => {});
     }
   };
 
-  const handleTestNotification = () => {
+  const handleToggleDiscreet = async () => {
+    const next = !discreetNotification;
+    setDiscreetNotification(next);
+    localStorage.setItem("magic_push_discreet", String(next));
+    await fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pushDiscreet: next }),
+    }).catch(() => {});
+    if (notificationsEnabled) {
+      const subRes = await subscribeToWebPush({ discreet: next, sessionId: activeSession });
+      pushSubscribedRef.current = subRes.ok;
+      setPushSubscribed(subRes.ok);
+    }
+  };
+
+  const handleTestNotification = async () => {
     const term = latestSearch?.query || "Pensamento Mágico";
-    sendPeekNotification(term, {
-      camouflaged: discreetNotification,
-    });
+    await sendTestWebPush(term, discreetNotification);
+  };
+
+  const handleDelayedPushTest = () => {
+    if (delayedPushCountdown !== null) return;
+    let remaining = 5;
+    setDelayedPushCountdown(remaining);
+    const term = latestSearch?.query || "Teste com Tela Bloqueada";
+    const timer = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(timer);
+        setDelayedPushCountdown(null);
+        void sendTestWebPush(term, discreetNotification);
+      } else {
+        setDelayedPushCountdown(remaining);
+      }
+    }, 1000);
+  };
+
+  const pushAcronymConfig = async (nextPreset: string, nextMasked: string) => {
+    lastAcronymEditRef.current = Date.now();
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          acronymPresetKeyword: nextPreset,
+          acronymMaskedText: nextMasked,
+        }),
+      });
+    } catch {
+      // ignore
+    }
   };
 
   const handleDeleteSearch = async (id?: string) => {
@@ -564,6 +672,23 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               <History size={15} />
               Histórico ({searches.length})
             </button>
+
+            <button
+              onClick={() => setViewMode("config")}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-2 transition ${
+                viewMode === "config"
+                  ? "bg-slate-800 text-amber-400 shadow-sm border border-slate-700"
+                  : "text-slate-400 hover:text-white hover:bg-slate-800/50"
+              }`}
+            >
+              <SlidersHorizontal size={15} />
+              <span>Config #acronimo</span>
+              {acronymPresetKeyword.trim() && (
+                <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
+                  Ativo
+                </span>
+              )}
+            </button>
           </nav>
 
           {/* Quick Simulation Input */}
@@ -670,6 +795,143 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         {viewMode === "history" && (
           <HistoryPeek searches={searches} onDelete={handleDeleteSearch} />
         )}
+
+        {viewMode === "config" && (
+          <section className="w-full max-w-2xl mx-auto bg-slate-900/90 border border-slate-800 rounded-3xl p-5 sm:p-7 shadow-2xl space-y-6">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                  <BookOpen size={20} />
+                </div>
+                <div>
+                  <h2 className="text-base sm:text-lg font-bold text-white">
+                    Configurações do Modo #acronimo
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Defina palavra pré-definida ou o texto visível na digitação mascarada da Wikipédia
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Predefined Keyword */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="acronym-preset-keyword"
+                  className="text-sm font-semibold text-slate-200"
+                >
+                  Palavra-chave pré-definida (opcional)
+                </label>
+                {acronymPresetKeyword && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAcronymPresetKeyword("");
+                      void pushAcronymConfig("", acronymMaskedText);
+                    }}
+                    className="text-xs text-rose-400 hover:text-rose-300 font-medium cursor-pointer"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+              <input
+                id="acronym-preset-keyword"
+                type="text"
+                value={acronymPresetKeyword}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAcronymPresetKeyword(val);
+                  void pushAcronymConfig(val, acronymMaskedText);
+                }}
+                placeholder="Ex: CAVALO (deixe vazio para usar '.' ou digitação mascarada)"
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none focus:border-amber-500 transition"
+              />
+              <p className="text-[11px] text-slate-400">
+                Quando preenchida, a busca no #acronimo fica 100% livre (sem máscara) e os links do artigo usam automaticamente esta palavra nas 3ªs letras.
+              </p>
+              {acronymPresetKeyword.trim().length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-slate-400">
+                  <span>Sequência:</span>
+                  {acronymPresetKeyword
+                    .trim()
+                    .toUpperCase()
+                    .normalize("NFD")
+                    .replace(/[\u0300-\u036f]/g, "")
+                    .replace(/[^A-Z]/g, "")
+                    .split("")
+                    .map((ch, idx, arr) => (
+                      <span key={`${ch}-${idx}`} className="font-mono font-semibold text-amber-400">
+                        {idx + 1}ª:{ch}
+                        {idx < arr.length - 1 ? " ·" : ""}
+                      </span>
+                    ))}
+                </div>
+              )}
+            </div>
+
+            {/* Masked Typing Visible Text */}
+            <div className="space-y-2">
+              <label
+                htmlFor="acronym-masked-text"
+                className="text-sm font-semibold text-slate-200 block"
+              >
+                Texto visível na digitação mascarada
+              </label>
+              <input
+                id="acronym-masked-text"
+                type="text"
+                value={acronymMaskedText}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAcronymMaskedText(val);
+                  void pushAcronymConfig(acronymPresetKeyword, val);
+                }}
+                placeholder="Ex: História do Brasil"
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none focus:border-emerald-500 transition"
+              />
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {["História do Brasil", "Brasil", "Planeta Terra", "Albert Einstein"].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setAcronymMaskedText(preset);
+                      void pushAcronymConfig(acronymPresetKeyword, preset);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs border transition cursor-pointer ${
+                      acronymMaskedText === preset
+                        ? "bg-emerald-600/25 border-emerald-500 text-emerald-300 font-semibold"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Quando a palavra pré-definida estiver vazia, cada letra da palavra secreta digitada na busca do #acronimo revela 1 letra deste texto.
+              </p>
+            </div>
+
+            {/* Quick Usage Summary */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-2 text-xs text-slate-300">
+              <p className="font-semibold text-white">Como usar na busca do #acronimo:</p>
+              <ul className="space-y-1.5 list-disc list-inside text-slate-400">
+                <li>
+                  <strong className="text-slate-200">Começando com ponto (.):</strong> oculta o ponto, puxa a palavra central (Inject / Busca Interna) e deixa você digitar qualquer tema normalmente.
+                </li>
+                <li>
+                  <strong className="text-slate-200">Palavra local mascarada + Espaço:</strong> digite a palavra secreta (aparece o texto acima letra a letra). Ao apertar <strong>Espaço</strong>, avança 1 caractere mascarado e libera a digitação normal em seguida.
+                </li>
+                <li>
+                  <strong className="text-slate-200">Com pré-definida acima:</strong> digite qualquer assunto normalmente (pode até entregar para o espectador digitar).
+                </li>
+              </ul>
+            </div>
+          </section>
+        )}
       </main>
 
       {/* Instructions Accordion / Footer bar */}
@@ -685,14 +947,23 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           <div className="flex flex-wrap items-center justify-center gap-3 shrink-0">
             {notificationsEnabled && (
               <>
+                <span
+                  className={`text-[11px] px-2 py-0.5 rounded border ${
+                    pushSubscribed
+                      ? "bg-emerald-950/60 border-emerald-800 text-emerald-300"
+                      : "bg-slate-800 border-slate-700 text-slate-400"
+                  }`}
+                >
+                  {pushSubscribed ? "Push Android Ativo" : "Push local"}
+                </span>
                 <button
-                  onClick={() => setDiscreetNotification(!discreetNotification)}
+                  onClick={handleToggleDiscreet}
                   className={`text-xs px-2 py-0.5 rounded border transition ${
                     discreetNotification
                       ? "bg-amber-950/60 border-amber-800 text-amber-300"
                       : "bg-slate-800 border-slate-700 text-slate-300"
                   }`}
-                  title="Camuflar notificação no relógio como 'Lembrete de Calendário'"
+                  title="Camuflar notificação no relógio como 'Lembrete'"
                 >
                   {discreetNotification ? "⌚ Modo Discreto: Ativo" : "⌚ Notificação Direta"}
                 </button>
@@ -700,7 +971,17 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                   onClick={handleTestNotification}
                   className="text-xs text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
                 >
-                  Testar Envio p/ Smartwatch
+                  Testar Push Agora
+                </button>
+                <button
+                  onClick={handleDelayedPushTest}
+                  disabled={delayedPushCountdown !== null}
+                  className="text-xs text-indigo-400 hover:text-indigo-300 underline cursor-pointer disabled:opacity-60"
+                  title="Envia em 5 segundos para você bloquear a tela e testar no relógio"
+                >
+                  {delayedPushCountdown !== null
+                    ? `Enviando em ${delayedPushCountdown}s...`
+                    : "Testar em 5s (tela bloqueada)"}
                 </button>
                 <span className="text-slate-700">•</span>
               </>
@@ -757,9 +1038,21 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         onRequestAgain={async () => {
           const res = await requestNotificationPermission();
           if (res.granted) {
+            localStorage.setItem("magic_push_enabled", "true");
             setNotificationsEnabled(true);
             setIsSmartwatchModalOpen(false);
-            sendPeekNotification("Notificações no Smartwatch ativadas!", {
+            const subRes = await subscribeToWebPush({
+              discreet: discreetNotification,
+              sessionId: activeSession,
+            });
+            pushSubscribedRef.current = subRes.ok;
+            setPushSubscribed(subRes.ok);
+            await fetch("/api/config", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ pushEnabled: true }),
+            }).catch(() => {});
+            sendPeekNotification("Notificações Web Push ativadas!", {
               customTitle: "⌚ Smartwatch Conectado",
             });
           }

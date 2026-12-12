@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Search,
   Globe,
@@ -172,35 +172,74 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [articleData, setArticleData] = useState<WikiArticleData | null>(null);
 
-  // Stored Peek Target Word (from spectator's primary search)
+  // Stored Peek Target Word & Acronym config synced from dashboard/server
   const [secretWord, setSecretWord] = useState<string>("cavalo");
   const [currentStep, setCurrentStep] = useState<number>(0);
+  const [presetKeyword, setPresetKeyword] = useState<string>("");
+  const [maskedCoverText, setMaskedCoverText] = useState<string>("História do Brasil");
+
+  // Input composer state machine (same behavior as GPT mode)
+  const composerModeRef = useRef<'armed' | 'system_word_real' | 'secret_masked' | 'real_after_space'>('armed');
+  const secretBufferRef = useRef<string>('');
+  const maskedPrefixRef = useRef<string>('');
+  const systemWordRef = useRef<string>('');
+  const localWordLockedRef = useRef<boolean>(false);
 
   // Secret Triple tap on logo
   const logoTapCountRef = useRef<number>(0);
   const logoTapTimerRef = useRef<any>(null);
 
-  // 1. Fetch & Listen to Secret Peek Word from Server
+  const fetchFreshSystemWord = useCallback(async (): Promise<string> => {
+    try {
+      const res = await fetch("/api/searches");
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.config?.acronymPresetKeyword === "string") {
+          setPresetKeyword(data.config.acronymPresetKeyword);
+        }
+        if (typeof data.config?.acronymMaskedText === "string" && data.config.acronymMaskedText.trim()) {
+          setMaskedCoverText(data.config.acronymMaskedText);
+        }
+        const latestQuery = typeof data.latest?.query === "string" ? data.latest.query.trim() : "";
+        const liveQuery =
+          typeof data.currentLiveQuery?.[sessionId]?.query === "string"
+            ? data.currentLiveQuery[sessionId].query.trim()
+            : "";
+        const resolved = latestQuery || liveQuery || "";
+        if (resolved) {
+          systemWordRef.current = resolved;
+        }
+        return resolved;
+      }
+    } catch (e) {
+      console.warn("Could not fetch stored search for Acronym mode", e);
+    }
+    return systemWordRef.current;
+  }, [sessionId]);
+
+  // 1. Fetch & Listen to Secret Peek Word & Config from Server (read-only)
   useEffect(() => {
     let eventSource: EventSource | null = null;
     let isCancelled = false;
 
-    const fetchStoredSearch = async () => {
-      try {
-        const res = await fetch("/api/searches");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.latest && data.latest.query) {
-            const raw = data.latest.query.trim();
-            if (raw) setSecretWord(raw);
+    const applySystemWordIfUnlocked = (incoming: string) => {
+      if (!incoming) return;
+      systemWordRef.current = incoming;
+      if (!presetKeyword.trim() && !localWordLockedRef.current) {
+        setSecretWord((prev) => {
+          if (prev !== incoming) {
+            setCurrentStep(0);
           }
-        }
-      } catch (e) {
-        console.warn("Could not fetch stored search for Acronym mode", e);
+          return incoming;
+        });
       }
     };
 
-    fetchStoredSearch();
+    void fetchFreshSystemWord().then((resolved) => {
+      if (!isCancelled && resolved) {
+        applySystemWordIfUnlocked(resolved);
+      }
+    });
 
     const connectSSE = () => {
       try {
@@ -209,14 +248,32 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
           try {
             const data = JSON.parse(e.data);
             if (isCancelled) return;
-            if (data.latest && data.latest.query && data.latest.query.trim()) {
-              const incoming = data.latest.query.trim();
-              setSecretWord((prev) => {
-                if (prev !== incoming) {
-                  setCurrentStep(0);
-                }
-                return incoming;
-              });
+            if (typeof data.config?.acronymPresetKeyword === "string") {
+              setPresetKeyword(data.config.acronymPresetKeyword);
+            }
+            if (typeof data.config?.acronymMaskedText === "string" && data.config.acronymMaskedText.trim()) {
+              setMaskedCoverText(data.config.acronymMaskedText);
+            }
+            const latestQuery = typeof data.latest?.query === "string" ? data.latest.query.trim() : "";
+            const liveQuery =
+              typeof data.currentLiveQuery?.[sessionId]?.query === "string"
+                ? data.currentLiveQuery[sessionId].query.trim()
+                : "";
+            const incoming = latestQuery || liveQuery || "";
+            if (incoming) {
+              applySystemWordIfUnlocked(incoming);
+            }
+          } catch {}
+        });
+        eventSource.addEventListener("configUpdate", (e) => {
+          try {
+            const cfg = JSON.parse(e.data);
+            if (isCancelled || !cfg) return;
+            if (typeof cfg.acronymPresetKeyword === "string") {
+              setPresetKeyword(cfg.acronymPresetKeyword);
+            }
+            if (typeof cfg.acronymMaskedText === "string" && cfg.acronymMaskedText.trim()) {
+              setMaskedCoverText(cfg.acronymMaskedText);
             }
           } catch {}
         });
@@ -225,19 +282,37 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
             const newEntry: SearchEntry = JSON.parse(e.data);
             if (isCancelled) return;
             if (
+              newEntry.device === "Inject" ||
               !sessionId ||
               sessionId === "all" ||
               newEntry.sessionId === sessionId ||
               sessionId === "default"
             ) {
               if (newEntry.query && newEntry.query.trim()) {
-                setSecretWord(newEntry.query.trim());
-                // Reset step on new target word
-                setCurrentStep(0);
+                applySystemWordIfUnlocked(newEntry.query.trim());
               }
             }
           } catch {}
         });
+        eventSource.addEventListener("liveTyping", (e) => {
+          try {
+            const data: LiveTypingData = JSON.parse(e.data);
+            if (
+              !isCancelled &&
+              typeof data?.query === "string" &&
+              data.query.trim() &&
+              (!sessionId || sessionId === "default" || data.sessionId === sessionId)
+            ) {
+              systemWordRef.current = data.query.trim();
+            }
+          } catch {}
+        });
+        eventSource.onerror = () => {
+          eventSource?.close();
+          if (!isCancelled) {
+            setTimeout(connectSSE, 3000);
+          }
+        };
       } catch {}
     };
 
@@ -247,13 +322,17 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
       isCancelled = true;
       if (eventSource) eventSource.close();
     };
-  }, [sessionId]);
+  }, [sessionId, fetchFreshSystemWord, presetKeyword]);
 
-  // Extract array of clean characters from secret word
-  const secretLetters = secretWord
-    .split("")
-    .map(cleanChar)
-    .filter((c) => /^[a-z]$/.test(c));
+  const activeSecretWord = presetKeyword.trim() ? presetKeyword.trim() : secretWord;
+
+  // Extract array of clean characters from active secret word (letters only)
+  const secretLetters = activeSecretWord
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z]/g, "")
+    .split("");
 
   const effectiveLetters = secretLetters.length > 0 ? secretLetters : ["c", "a", "v", "a", "l", "o"];
   const targetChar = effectiveLetters[currentStep % effectiveLetters.length] || "c";
@@ -296,14 +375,184 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     }
   };
 
-  // Perform a new search inside Wikipedia (innocent search)
-  const handlePerformSearch = (term: string) => {
-    const final = (term || query).trim();
-    if (!final) return;
-    setCurrentStep(0);
-    loadArticle(final);
+  const resetSearchComposer = useCallback(() => {
     setQuery("");
     setSuggestions([]);
+    composerModeRef.current = "armed";
+    secretBufferRef.current = "";
+    maskedPrefixRef.current = "";
+  }, []);
+
+  const getMaskedChars = useCallback(
+    (secretLen: number): string => {
+      if (secretLen <= 0) return "";
+      const cover = maskedCoverText.trim() || "História do Brasil";
+      const extended =
+        secretLen <= cover.length
+          ? cover
+          : `${cover} contemporânea e antiga`;
+      return extended.slice(0, Math.min(secretLen, extended.length));
+    },
+    [maskedCoverText]
+  );
+
+  const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextVal = e.target.value;
+
+    // If a predefined keyword is configured in /p, allow 100% free normal typing
+    if (presetKeyword.trim().length > 0) {
+      setQuery(nextVal);
+      return;
+    }
+
+    const prevVal = query;
+
+    // Mode 1: Leading '.' was entered -> real-time unmasked typing using global system word
+    if (composerModeRef.current === "system_word_real") {
+      if (nextVal.length === 0 && prevVal.length > 0) {
+        resetSearchComposer();
+        return;
+      }
+      setQuery(nextVal);
+      return;
+    }
+
+    // Mode 2b: Space was pressed after local secret word -> secretBuffer locked, type freely in real time
+    if (composerModeRef.current === "real_after_space") {
+      if (nextVal.length === 0) {
+        resetSearchComposer();
+        return;
+      }
+
+      if (nextVal.length >= maskedPrefixRef.current.length) {
+        setQuery(nextVal);
+        return;
+      }
+
+      // User backspaced past masked prefix back into the secret word
+      const deletedIntoPrefix = maskedPrefixRef.current.length - nextVal.length;
+      composerModeRef.current = "secret_masked";
+      maskedPrefixRef.current = "";
+      const extraDeletes = Math.max(0, deletedIntoPrefix - 1);
+      secretBufferRef.current = secretBufferRef.current.slice(
+        0,
+        Math.max(0, secretBufferRef.current.length - extraDeletes)
+      );
+      if (secretBufferRef.current.length === 0) {
+        composerModeRef.current = "armed";
+        setQuery("");
+      } else {
+        setQuery(getMaskedChars(secretBufferRef.current.length));
+      }
+      return;
+    }
+
+    if (nextVal.length === 0) {
+      resetSearchComposer();
+      return;
+    }
+
+    // Armed state (first character)
+    if (composerModeRef.current === "armed" && prevVal.length === 0) {
+      if (nextVal.startsWith(".")) {
+        composerModeRef.current = "system_word_real";
+        setQuery(nextVal.slice(1));
+        void fetchFreshSystemWord();
+        return;
+      }
+
+      if (nextVal.trim().length === 0) {
+        setQuery("");
+        return;
+      }
+
+      composerModeRef.current = "secret_masked";
+    }
+
+    // Backspace during secret_masked phase
+    if (nextVal.length < prevVal.length) {
+      const delCount = prevVal.length - nextVal.length;
+      secretBufferRef.current = secretBufferRef.current.slice(
+        0,
+        Math.max(0, secretBufferRef.current.length - delCount)
+      );
+      if (secretBufferRef.current.length === 0) {
+        composerModeRef.current = "armed";
+        setQuery("");
+      } else {
+        setQuery(getMaskedChars(secretBufferRef.current.length));
+      }
+      return;
+    }
+
+    // Insertion during secret_masked phase
+    let added = "";
+    if (nextVal.startsWith(prevVal)) {
+      added = nextVal.slice(prevVal.length);
+    } else {
+      let start = 0;
+      while (start < prevVal.length && start < nextVal.length && prevVal[start] === nextVal[start]) {
+        start++;
+      }
+      added = nextVal.slice(start);
+    }
+
+    if (!added) return;
+
+    const spaceIdx = added.indexOf(" ");
+    if (spaceIdx !== -1) {
+      const beforeSpace = added.slice(0, spaceIdx);
+      const afterSpace = added.slice(spaceIdx + 1);
+      secretBufferRef.current += beforeSpace;
+      const prefix = getMaskedChars(secretBufferRef.current.length + 1);
+      maskedPrefixRef.current = prefix;
+      composerModeRef.current = "real_after_space";
+      setQuery(prefix + afterSpace);
+    } else {
+      secretBufferRef.current += added;
+      setQuery(getMaskedChars(secretBufferRef.current.length));
+    }
+  };
+
+  // Perform a search inside Wikipedia
+  const handlePerformSearch = async (overrideTerm?: string) => {
+    const cover = maskedCoverText.trim() || "História do Brasil";
+    let finalTitle = "";
+
+    if (presetKeyword.trim().length > 0) {
+      localWordLockedRef.current = false;
+      finalTitle = (overrideTerm ?? query).trim();
+      setSecretWord(presetKeyword.trim());
+    } else if (composerModeRef.current === "system_word_real") {
+      localWordLockedRef.current = false;
+      finalTitle = (overrideTerm ?? query).trim();
+      const fresh = systemWordRef.current.trim() || (await fetchFreshSystemWord()).trim();
+      if (fresh) {
+        setSecretWord(fresh);
+      }
+    } else if (composerModeRef.current === "real_after_space") {
+      const typedAfterPrefix = query.slice(maskedPrefixRef.current.length).trim();
+      finalTitle = overrideTerm ? overrideTerm.trim() : typedAfterPrefix.length > 0 ? query.trim() : cover;
+      const localSecret = secretBufferRef.current.trim();
+      if (localSecret) {
+        localWordLockedRef.current = true;
+        setSecretWord(localSecret);
+      }
+    } else if (composerModeRef.current === "secret_masked") {
+      finalTitle = overrideTerm ? overrideTerm.trim() : cover;
+      const localSecret = secretBufferRef.current.trim();
+      if (localSecret) {
+        localWordLockedRef.current = true;
+        setSecretWord(localSecret);
+      }
+    } else {
+      finalTitle = (overrideTerm ?? query).trim();
+    }
+
+    if (!finalTitle) return;
+    setCurrentStep(0);
+    resetSearchComposer();
+    void loadArticle(finalTitle);
   };
 
   // Advance to next letter upon clicking a hyperlink, or redirect to real Wikipedia on the last letter
@@ -553,16 +802,19 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
               <input
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={handleSearchInputChange}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") handlePerformSearch(query);
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handlePerformSearch();
+                  }
                 }}
                 placeholder="Pesquisar na Wikipédia..."
                 className="w-full py-1.5 px-2 bg-transparent outline-none text-sm text-[#202122] placeholder:text-[#72777d]"
               />
               {query && (
                 <button
-                  onClick={() => handlePerformSearch(query)}
+                  onClick={() => void handlePerformSearch()}
                   className="px-3 py-1 bg-[#3366cc] text-white text-xs font-semibold rounded-xs mr-1 hover:bg-[#2a4b8d] transition"
                 >
                   Pesquisar
