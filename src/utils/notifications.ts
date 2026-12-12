@@ -68,11 +68,123 @@ export async function requestNotificationPermission(): Promise<{
   }
 }
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+function arrayBufferToBase64Url(buffer: ArrayBuffer | null): string {
+  if (!buffer) return "";
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function subscribeToWebPush(options?: {
+  discreet?: boolean;
+  sessionId?: string;
+}): Promise<{ ok: boolean; endpoint?: string }> {
+  if (
+    typeof window === "undefined" ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window) ||
+    !("Notification" in window) ||
+    Notification.permission !== "granted"
+  ) {
+    return { ok: false };
+  }
+
+  try {
+    const keyRes = await fetch("/api/push/public-key");
+    if (!keyRes.ok) return { ok: false };
+    const { publicKey } = await keyRes.json();
+    if (!publicKey) return { ok: false };
+
+    const reg = await navigator.serviceWorker.ready;
+    if (!reg?.pushManager) return { ok: false };
+
+    let sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      const currentKey = arrayBufferToBase64Url(sub.options?.applicationServerKey || null);
+      if (currentKey && currentKey !== publicKey) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
+    }
+
+    if (!sub) {
+      const appServerKey = urlBase64ToUint8Array(publicKey);
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appServerKey as unknown as BufferSource,
+      });
+    }
+
+    const saveRes = await fetch("/api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subscription: sub.toJSON(),
+        discreet: Boolean(options?.discreet),
+        sessionId: options?.sessionId || "default",
+      }),
+    });
+
+    return { ok: saveRes.ok, endpoint: sub.endpoint };
+  } catch (err) {
+    console.warn("Web Push subscription error:", err);
+    return { ok: false };
+  }
+}
+
+export async function unsubscribeFromWebPush(): Promise<void> {
+  if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg?.pushManager?.getSubscription();
+    if (sub) {
+      await fetch("/api/push/unsubscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      }).catch(() => {});
+      await sub.unsubscribe().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function sendTestWebPush(query: string, discreet: boolean): Promise<boolean> {
+  try {
+    const res = await fetch("/api/push/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, discreet }),
+    });
+    if (res.ok) return true;
+  } catch {
+    // fallback below
+  }
+  sendPeekNotification(query, { camouflaged: discreet });
+  return false;
+}
+
 export function sendPeekNotification(
   query: string,
   options?: {
     camouflaged?: boolean;
     customTitle?: string;
+    entryId?: string;
   }
 ) {
   if (typeof window === "undefined" || !("Notification" in window) || Notification.permission !== "granted") {
@@ -80,10 +192,11 @@ export function sendPeekNotification(
   }
 
   const isCamouflaged = options?.camouflaged ?? false;
-  
+
   // Clean, direct presentation so on smartwatches the word appears immediately in large bold text
   const title = options?.customTitle || (isCamouflaged ? "Lembrete" : query);
-  const body = isCamouflaged ? query : query;
+  const body = query;
+  const tag = options?.entryId ? `magic-peek-${options.entryId}` : `magic-peek-${Date.now()}`;
 
   // Try Service Worker registration first (standard for Android & iOS PWA)
   if ("serviceWorker" in navigator && navigator.serviceWorker.controller) {
@@ -91,28 +204,29 @@ export function sendPeekNotification(
       .then((reg) => {
         return reg.showNotification(title, {
           body: body,
-          icon: "https://www.google.com/favicon.ico",
-          badge: "https://www.google.com/favicon.ico",
-          tag: "magic-peek-" + Date.now(),
+          icon: "/pwa-192x192.png",
+          badge: "/pwa-192x192.png",
+          tag,
+          renotify: true,
           vibrate: [200, 100, 200, 100, 300] as any,
-          data: { url: "/#peek" },
+          data: { url: "/p" },
         } as any);
       })
       .catch((e) => {
         console.warn("ServiceWorker showNotification failed, trying standard Notification:", e);
-        fallbackNotification(title, body);
+        fallbackNotification(title, body, tag);
       });
   } else {
-    fallbackNotification(title, body);
+    fallbackNotification(title, body, tag);
   }
 }
 
-function fallbackNotification(title: string, body: string) {
+function fallbackNotification(title: string, body: string, tag: string) {
   try {
     const notification = new Notification(title, {
       body: body,
-      icon: "https://www.google.com/favicon.ico",
-      tag: "magic-peek-" + Date.now(),
+      icon: "/pwa-192x192.png",
+      tag,
     });
 
     setTimeout(() => {
