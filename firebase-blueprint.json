@@ -1,0 +1,41 @@
+{
+  "entities": {
+    "AcronymSettings": {
+      "title": "AcronymSettings",
+      "description": "Persistent configuration for the #acronimo Wikipedia mode (masked cover text and optional preset keyword).",
+      "type": "object",
+      "properties": {
+        "presetKeyword": {
+          "type": "string",
+          "description": "Optional predefined secret keyword for 3rd-letter forcing (empty string means disabled).",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "maskedText": {
+          "type": "string",
+          "description": "Visible cover text revealed character by character during masked typing.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the magician who last updated the settings.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["presetKeyword", "maskedText", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AcronymSettings" },
+      "description": "Stores persistent non-PII application settings (specifically document 'acronym'). Readable by spectator views, writable only by the verified admin magician."
+    }
+  }
+}

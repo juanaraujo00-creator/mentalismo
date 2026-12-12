@@ -1,0 +1,60 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'juanaraujo00@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidAcronymSettings(data) {
+      return data.keys().hasAll(['presetKeyword', 'maskedText', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['presetKeyword', 'maskedText', 'updatedByUid', 'updatedAt'])
+        && data.presetKeyword is string
+        && data.presetKeyword.size() <= 100
+        && data.maskedText is string
+        && data.maskedText.size() >= 1
+        && data.maskedText.size() <= 200
+        && data.updatedByUid is string
+        && data.updatedByUid.size() <= 128
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'acronym';
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'acronym'
+        && isValidAcronymSettings(incoming());
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'acronym'
+        && isValidAcronymSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['presetKeyword', 'maskedText', 'updatedByUid', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(settingId) && settingId == 'acronym';
+    }
+  }
+}
