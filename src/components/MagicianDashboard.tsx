@@ -20,6 +20,7 @@ import {
   subscribeToWebPush,
   unsubscribeFromWebPush,
   sendTestWebPush,
+  hasDeliveredNotificationTag,
 } from "../utils/notifications";
 import {
   Eye,
@@ -96,8 +97,6 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const [delayedPushCountdown, setDelayedPushCountdown] = useState<number | null>(null);
   const [activeSession, setActiveSession] = useState("default");
   const [testSearchInput, setTestSearchInput] = useState("");
-  const [lastSpeechId, setLastSpeechId] = useState("");
-  const [lastNotifiedId, setLastNotifiedId] = useState("");
   const [wordSource, setWordSource] = useState<"internal" | "inject">("inject");
   const [isUpdatingSource, setIsUpdatingSource] = useState(false);
   const [acronymPresetKeyword, setAcronymPresetKeyword] = useState("");
@@ -108,10 +107,33 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const pushSubscribedRef = useRef(false);
   const serverSubscribersRef = useRef(0);
   const lastPushSyncRef = useRef(0);
+  const lastSpeechIdRef = useRef("");
+  const lastNotifiedIdRef = useRef("");
+  const hasInitialSnapshotRef = useRef(false);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  const discreetNotificationRef = useRef(discreetNotification);
+  const audioEnabledRef = useRef(audioEnabled);
+  const vibrateEnabledRef = useRef(vibrateEnabled);
   const lastAcronymEditRef = useRef<number>(0);
   const cloudLoadedRef = useRef(false);
   const cloudSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCloudSavedRef = useRef<string>("");
+
+  useEffect(() => {
+    notificationsEnabledRef.current = notificationsEnabled;
+  }, [notificationsEnabled]);
+
+  useEffect(() => {
+    discreetNotificationRef.current = discreetNotification;
+  }, [discreetNotification]);
+
+  useEffect(() => {
+    audioEnabledRef.current = audioEnabled;
+  }, [audioEnabled]);
+
+  useEffect(() => {
+    vibrateEnabledRef.current = vibrateEnabled;
+  }, [vibrateEnabled]);
 
   const spectatorUrl = getPublicAppUrl(`?s=${activeSession}`);
   const predictionUrl = getPublicAppUrl(`?s=${activeSession}#previsao`);
@@ -228,6 +250,45 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       }
     };
 
+    const triggerFeedbackForSearch = (entry: SearchEntry) => {
+      if (!entry?.id || entry.id === lastNotifiedIdRef.current) return;
+      lastNotifiedIdRef.current = entry.id;
+
+      // Signal feedback: Haptic Vibration
+      if (vibrateEnabledRef.current) {
+        triggerHapticFeedback();
+      }
+
+      // Signal feedback: Voice Whisper
+      if (audioEnabledRef.current && entry.id !== lastSpeechIdRef.current) {
+        lastSpeechIdRef.current = entry.id;
+        speakSecretText(`Pesquisa: ${entry.query}`);
+      }
+
+      // Signal feedback: Smartwatch / Notification with Web Push verification fallback
+      if (notificationsEnabledRef.current) {
+        const discreet = discreetNotificationRef.current;
+        if (!pushSubscribedRef.current || serverSubscribersRef.current === 0) {
+          void sendPeekNotification(entry.query, {
+            camouflaged: discreet,
+            entryId: entry.id,
+          });
+        } else {
+          const expectedTag = `magic-peek-${entry.id}`;
+          setTimeout(() => {
+            void hasDeliveredNotificationTag(expectedTag).then((delivered) => {
+              if (!delivered && notificationsEnabledRef.current) {
+                void sendPeekNotification(entry.query, {
+                  camouflaged: discreet,
+                  entryId: entry.id,
+                });
+              }
+            });
+          }, 900);
+        }
+      }
+    };
+
     const connectSSE = () => {
       try {
         eventSource = new EventSource("/api/searches/stream");
@@ -242,12 +303,20 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             setSearches(data.searches || []);
             setLatestSearch(data.latest || null);
             syncConfigFromServer(data.config, false);
+            if (!hasInitialSnapshotRef.current) {
+              hasInitialSnapshotRef.current = true;
+              if (data.latest?.id) {
+                lastNotifiedIdRef.current = data.latest.id;
+              }
+            } else if (data.latest?.id && data.latest.id !== lastNotifiedIdRef.current) {
+              triggerFeedbackForSearch(data.latest);
+            }
             if (typeof data.pushSubscribers === "number") {
               serverSubscribersRef.current = data.pushSubscribers;
               setServerPushSubscribers(data.pushSubscribers);
               if (
                 data.pushSubscribers === 0 &&
-                notificationsEnabled &&
+                notificationsEnabledRef.current &&
                 Date.now() - lastPushSyncRef.current > 10000
               ) {
                 void syncPushSubscription();
@@ -279,33 +348,11 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         eventSource.addEventListener("newSearch", (e) => {
           try {
             const newEntry: SearchEntry = JSON.parse(e.data);
+            hasInitialSnapshotRef.current = true;
             setSearches((prev) => [newEntry, ...prev.filter((p) => p.id !== newEntry.id)]);
             setLatestSearch(newEntry);
             setLiveTyping(null);
-
-            // Signal feedback: Haptic Vibration
-            if (vibrateEnabled) {
-              triggerHapticFeedback();
-            }
-
-            // Signal feedback: Voice Whisper
-            if (audioEnabled && newEntry.id !== lastSpeechId) {
-              setLastSpeechId(newEntry.id);
-              speakSecretText(`Pesquisa: ${newEntry.query}`);
-            }
-
-            // Signal feedback: Smartwatch / Push fallback when Web Push isn't subscribed yet
-            if (
-              notificationsEnabled &&
-              newEntry.id !== lastNotifiedId &&
-              (!pushSubscribedRef.current || serverSubscribersRef.current === 0)
-            ) {
-              setLastNotifiedId(newEntry.id);
-              sendPeekNotification(newEntry.query, {
-                camouflaged: discreetNotification,
-                entryId: newEntry.id,
-              });
-            }
+            triggerFeedbackForSearch(newEntry);
           } catch (err) {
             console.error("SSE newSearch parse error", err);
           }
@@ -339,12 +386,20 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           setSearches(data.searches || []);
           setLatestSearch(data.latest || null);
           syncConfigFromServer(data.config);
+          if (!hasInitialSnapshotRef.current) {
+            hasInitialSnapshotRef.current = true;
+            if (data.latest?.id) {
+              lastNotifiedIdRef.current = data.latest.id;
+            }
+          } else if (data.latest?.id && data.latest.id !== lastNotifiedIdRef.current) {
+            triggerFeedbackForSearch(data.latest);
+          }
           if (typeof data.pushSubscribers === "number") {
             serverSubscribersRef.current = data.pushSubscribers;
             setServerPushSubscribers(data.pushSubscribers);
             if (
               data.pushSubscribers === 0 &&
-              notificationsEnabled &&
+              notificationsEnabledRef.current &&
               Date.now() - lastPushSyncRef.current > 10000
             ) {
               void syncPushSubscription();
@@ -370,7 +425,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       eventSource?.close();
       clearInterval(pollInterval);
     };
-  }, [activeSession, audioEnabled, vibrateEnabled, notificationsEnabled, discreetNotification, lastSpeechId, lastNotifiedId, syncPushSubscription]);
+  }, [activeSession, syncPushSubscription]);
 
   const handleToggleNotifications = async () => {
     if (!notificationsEnabled) {
@@ -428,6 +483,32 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     }
   };
 
+  const verifyOrFallbackTestNotification = async (
+    term: string,
+    res: { ok: boolean; sent?: number; error?: string; testTag: string; entryId: string }
+  ) => {
+    if (!res.ok) {
+      setPushFeedback(`Notificação local enviada (${res.error || "sem inscrição no servidor"}).`);
+      return;
+    }
+    setPushFeedback(`Push enviado (${res.sent || 1} aparelho) — verificando exibição...`);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const delivered = await hasDeliveredNotificationTag(res.testTag);
+    if (delivered) {
+      setPushFeedback("Push entregue pelo Service Worker!");
+      return;
+    }
+    const localRes = await sendPeekNotification(term, {
+      camouflaged: discreetNotification,
+      entryId: res.entryId,
+    });
+    if (localRes.ok) {
+      setPushFeedback("Servidor OK, mas SW não exibiu — notificação local disparada!");
+    } else {
+      setPushFeedback(`Falha ao exibir no navegador: ${localRes.error || "bloqueado"}`);
+    }
+  };
+
   const handleTestNotification = async () => {
     setPushFeedback("Enviando push...");
     const term = latestSearch?.query || "Pensamento Mágico";
@@ -436,10 +517,37 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       await syncPushSubscription();
       res = await sendTestWebPush(term, discreetNotification);
     }
-    if (res.ok) {
-      setPushFeedback(`Push enviado (${res.sent || 1} aparelho).`);
+    await verifyOrFallbackTestNotification(term, res);
+  };
+
+  const handleTestLocalNotification = async () => {
+    const term = latestSearch?.query || "Teste Local";
+    const localRes = await sendPeekNotification(term, {
+      camouflaged: discreetNotification,
+    });
+    if (localRes.ok) {
+      setPushFeedback("Notificação local disparada! Veja se apareceu no celular/relógio.");
     } else {
-      setPushFeedback(`Push local (${res.error || "sem inscrição no servidor"}).`);
+      setPushFeedback(`Bloqueado no navegador: ${localRes.error || "verifique permissões"}`);
+    }
+  };
+
+  const handleForceResubscribe = async () => {
+    setPushFeedback("Reativando push...");
+    const res = await subscribeToWebPush({
+      discreet: discreetNotification,
+      sessionId: activeSession,
+      forceNew: true,
+    });
+    pushSubscribedRef.current = res.ok;
+    setPushSubscribed(res.ok);
+    setPushReason(res.ok ? null : res.reason || "subscribe_failed");
+    if (res.ok) {
+      serverSubscribersRef.current = Math.max(1, serverSubscribersRef.current);
+      setServerPushSubscribers((prev) => Math.max(1, prev));
+      setPushFeedback("Inscrição Push recriada! Clique em Testar Push Agora.");
+    } else {
+      setPushFeedback(`Falha ao reativar: ${res.reason || "erro desconhecido"}`);
     }
   };
 
@@ -455,11 +563,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         clearInterval(timer);
         setDelayedPushCountdown(null);
         void sendTestWebPush(term, discreetNotification).then((res) => {
-          if (res.ok) {
-            setPushFeedback(`Push enviado (${res.sent || 1} aparelho).`);
-          } else {
-            setPushFeedback(`Falha no Push (${res.error || "sem inscrição"}).`);
-          }
+          void verifyOrFallbackTestNotification(term, res);
         });
       } else {
         setDelayedPushCountdown(remaining);
@@ -1270,7 +1374,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-3 shrink-0">
-            {notificationsEnabled && (
+            {notificationsEnabled ? (
               <>
                 <span
                   className={`text-[11px] px-2 py-0.5 rounded border ${
@@ -1296,6 +1400,12 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                   {discreetNotification ? "⌚ Modo Discreto: Ativo" : "⌚ Notificação Direta"}
                 </button>
                 <button
+                  onClick={handleTestLocalNotification}
+                  className="text-xs text-emerald-400 hover:text-emerald-300 underline cursor-pointer"
+                >
+                  Testar Local
+                </button>
+                <button
                   onClick={handleTestNotification}
                   className="text-xs text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
                 >
@@ -1311,9 +1421,29 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                     ? `Enviando em ${delayedPushCountdown}s...`
                     : "Testar em 5s (tela bloqueada)"}
                 </button>
+                <button
+                  onClick={handleForceResubscribe}
+                  className="text-xs text-slate-400 hover:text-white underline cursor-pointer"
+                  title="Renovar assinatura Web Push neste aparelho"
+                >
+                  Reativar Push
+                </button>
                 {pushFeedback && (
                   <span className="text-[11px] text-amber-300">{pushFeedback}</span>
                 )}
+                <span className="text-slate-700">•</span>
+              </>
+            ) : (
+              <>
+                <span className="text-[11px] px-2 py-0.5 rounded border bg-amber-950/50 border-amber-800/80 text-amber-300">
+                  Notificações desativadas neste domínio
+                </span>
+                <button
+                  onClick={handleToggleNotifications}
+                  className="text-xs text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                >
+                  Ativar Notificações
+                </button>
                 <span className="text-slate-700">•</span>
               </>
             )}
