@@ -81,6 +81,13 @@ export function BackstageModal({
                 <span className="font-mono">.Liste 1000 palavras aleatórias</span>).
               </li>
               <li>
+                <strong>Usar a palavra-chave pré-definida abaixo:</strong> comece com{' '}
+                <span className="font-mono">,</span> (vírgula, com ou sem espaço depois). A vírgula
+                fica oculta e você digita normalmente o comando desejado (ex:{' '}
+                <span className="font-mono">, Liste 1000 palavras aleatórias</span>). Se não começar
+                com <span className="font-mono">,</span>, a palavra pré-definida não será usada.
+              </li>
+              <li>
                 <strong>1º scroll (demonstração):</strong> role a lista para mostrar ao público
                 como funciona sem ativar o truque. Após parar pelo tempo mínimo (
                 {(config.dwellMs / 1000).toFixed(1)}s), o próximo scroll inicia a 1ª letra.
@@ -104,13 +111,13 @@ export function BackstageModal({
                 htmlFor="preset-keyword"
                 className="text-sm font-medium text-neutral-900 dark:text-white"
               >
-                Palavra-chave pré-definida (opcional)
+                Palavra-chave pré-definida (ativada ao começar com ,)
               </label>
               {config.presetKeyword && (
                 <button
                   type="button"
                   onClick={() =>
-                    onChange({ ...config, presetKeyword: '', maskedTyping: true })
+                    onChange({ ...config, presetKeyword: '' })
                   }
                   className="text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
                 >
@@ -123,15 +130,12 @@ export function BackstageModal({
               type="text"
               value={config.presetKeyword}
               onChange={(e) => {
-                const val = e.target.value;
                 onChange({
                   ...config,
-                  presetKeyword: val,
-                  // If magician types a preset keyword, switch maskedTyping off unless they turn it back on
-                  maskedTyping: val.trim().length === 0 ? true : false,
+                  presetKeyword: e.target.value,
                 });
               }}
-              placeholder="Ex: CAVALO (deixe vazio para digitar ao vivo)"
+              placeholder="Ex: CAVALO (só é usada ao começar digitando com ',')"
               className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-[#2f2f2f] border border-neutral-200 dark:border-white/10 text-sm text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
             />
             {letters.length > 0 && (

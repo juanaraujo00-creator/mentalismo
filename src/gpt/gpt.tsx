@@ -85,7 +85,12 @@ const SIMULATED_THREADS: SimulatedThread[] = [
   },
 ];
 
-type ComposerMode = 'armed' | 'secret_masked' | 'real_after_space' | 'system_word_real';
+type ComposerMode =
+  | 'armed'
+  | 'secret_masked'
+  | 'real_after_space'
+  | 'system_word_real'
+  | 'preset_word_real';
 
 interface GptAppProps {
   sessionId?: string;
@@ -151,6 +156,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
   const composerModeRef = useRef<ComposerMode>('armed');
   const secretBufferRef = useRef<string>('');
   const maskedPrefixRef = useRef<string>('');
+  const stripNextLeadingSpaceRef = useRef<boolean>(false);
 
   // Read-only mirror of the global system word (Busca Interna or Inject)
   // Used ONLY when the first typed character in the fresh prompt is '.'
@@ -310,9 +316,8 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [messages]);
 
-  // Whether special fresh-chat entry (local masked word or leading '.') is active
+  // Whether special fresh-chat entry (local masked word, leading '.', or leading ',') is active
   const isFreshChatReady =
-    config.presetKeyword.trim().length === 0 &&
     messages.length === 0 &&
     activeThreadId === null;
 
@@ -321,6 +326,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     composerModeRef.current = 'armed';
     secretBufferRef.current = '';
     maskedPrefixRef.current = '';
+    stripNextLeadingSpaceRef.current = false;
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
@@ -363,8 +369,18 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
 
     const prevVal = inputText;
 
-    // Mode 1: Leading '.' was entered -> real-time unmasked typing using global system word
-    if (composerModeRef.current === 'system_word_real') {
+    // Mode 1: Leading '.' (system word) or ',' (preset word) -> real-time unmasked typing
+    if (
+      composerModeRef.current === 'system_word_real' ||
+      composerModeRef.current === 'preset_word_real'
+    ) {
+      if (stripNextLeadingSpaceRef.current) {
+        stripNextLeadingSpaceRef.current = false;
+        if (nextVal.length > 0 && nextVal.trim().length === 0) {
+          setInputText('');
+          return;
+        }
+      }
       if (nextVal.length === 0 && prevVal.length > 0) {
         // User erased everything back to empty -> re-arm
         resetComposer();
@@ -416,8 +432,19 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
       if (nextVal.startsWith('.')) {
         // Leading '.' triggers system word mode and hides '.' while allowing normal typing
         composerModeRef.current = 'system_word_real';
-        setInputText(nextVal.slice(1));
+        const rest = nextVal.slice(1).replace(/^\s+/, '');
+        stripNextLeadingSpaceRef.current = nextVal.length === 1;
+        setInputText(rest);
         void fetchFreshSystemWord();
+        return;
+      }
+
+      if (nextVal.startsWith(',')) {
+        // Leading ',' triggers presetKeyword mode and hides ',' (plus optional space) while allowing normal typing
+        composerModeRef.current = 'preset_word_real';
+        const rest = nextVal.slice(1).replace(/^\s+/, '');
+        stripNextLeadingSpaceRef.current = nextVal.length === 1;
+        setInputText(rest);
         return;
       }
 
@@ -435,7 +462,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
       composerModeRef.current = 'secret_masked';
     }
 
-    // If maskedTyping is disabled (and didn't start with '.'), type normally
+    // If maskedTyping is disabled (and didn't start with '.' or ','), type normally
     if (!config.maskedTyping) {
       setInputText(nextVal);
       return;
@@ -492,7 +519,14 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     let visiblePrompt = '';
     let rawKeyword = '';
 
-    if (isFreshChatReady && composerModeRef.current === 'system_word_real') {
+    if (isFreshChatReady && composerModeRef.current === 'preset_word_real') {
+      visiblePrompt = inputText.trim();
+      if (!visiblePrompt) return;
+      rawKeyword =
+        config.presetKeyword.trim() ||
+        systemWordRef.current.trim() ||
+        (await fetchFreshSystemWord()).trim();
+    } else if (isFreshChatReady && composerModeRef.current === 'system_word_real') {
       visiblePrompt = inputText.trim();
       if (!visiblePrompt) return;
       rawKeyword = systemWordRef.current.trim() || (await fetchFreshSystemWord()).trim();
@@ -505,7 +539,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
       rawKeyword = secretBufferRef.current.trim();
     } else {
       visiblePrompt = inputText.trim();
-      rawKeyword = messages.length === 0 ? config.presetKeyword.trim() : '';
+      rawKeyword = '';
     }
 
     if (!visiblePrompt) return;

@@ -24,8 +24,11 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn()
-        && request.auth.token.email == 'juanaraujo00@gmail.com'
-        && request.auth.token.email_verified == true;
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.email == 'juanaraujo00@gmail.com'
+          || request.auth.token.email == 'juanaraujo00@googlemail.com'
+        );
     }
 
     function isValidAcronymSettings(data) {

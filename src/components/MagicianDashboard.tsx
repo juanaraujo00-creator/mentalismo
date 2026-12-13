@@ -107,6 +107,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const pushSubscribedRef = useRef(false);
   const serverSubscribersRef = useRef(0);
   const lastPushSyncRef = useRef(0);
+  const pushSyncInFlightRef = useRef(false);
   const lastSpeechIdRef = useRef("");
   const lastNotifiedIdRef = useRef("");
   const hasInitialSnapshotRef = useRef(false);
@@ -138,8 +139,11 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
   const spectatorUrl = getPublicAppUrl(`?s=${activeSession}`);
   const predictionUrl = getPublicAppUrl(`?s=${activeSession}#previsao`);
 
-  const syncPushSubscription = React.useCallback(async () => {
+  const syncPushSubscription = React.useCallback(async (force = false) => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (pushSyncInFlightRef.current) return;
+    if (!force && Date.now() - lastPushSyncRef.current < 60000) return;
+
     const savedPref = localStorage.getItem("magic_push_enabled");
     if (savedPref === "false") {
       setNotificationsEnabled(false);
@@ -148,43 +152,45 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       setPushReason("disabled");
       return;
     }
+
     if (Notification.permission === "granted") {
-      setNotificationsEnabled(true);
-      lastPushSyncRef.current = Date.now();
-      const res = await subscribeToWebPush({
-        discreet: discreetNotification,
-        sessionId: activeSession,
-      });
-      pushSubscribedRef.current = res.ok;
-      setPushSubscribed(res.ok);
-      setPushReason(res.ok ? null : res.reason || "subscribe_failed");
-      if (res.ok) {
-        serverSubscribersRef.current = Math.max(1, serverSubscribersRef.current);
-        setServerPushSubscribers((prev) => Math.max(1, prev));
+      pushSyncInFlightRef.current = true;
+      try {
+        setNotificationsEnabled(true);
+        lastPushSyncRef.current = Date.now();
+        const res = await subscribeToWebPush({
+          discreet: discreetNotification,
+          sessionId: activeSession,
+          forceNew: force,
+        });
+        pushSubscribedRef.current = res.ok;
+        setPushSubscribed(res.ok);
+        setPushReason(res.ok ? null : res.reason || "subscribe_failed");
+        if (res.ok) {
+          serverSubscribersRef.current = Math.max(1, serverSubscribersRef.current);
+          setServerPushSubscribers((prev) => Math.max(1, prev));
+        }
+      } finally {
+        pushSyncInFlightRef.current = false;
       }
     } else {
       setPushReason(`permission_${Notification.permission}`);
     }
   }, [discreetNotification, activeSession]);
 
-  // Auto-sync Web Push subscription on load, tab focus, and Render wake-up
+  // Sync Web Push subscription on initial load and when returning to the tab (max once per 60s)
   useEffect(() => {
-    void syncPushSubscription();
+    void syncPushSubscription(false);
 
     const handleVisible = () => {
       if (document.visibilityState === "visible") {
-        void syncPushSubscription();
+        void syncPushSubscription(false);
       }
-    };
-    const handleFocus = () => {
-      void syncPushSubscription();
     };
 
     document.addEventListener("visibilitychange", handleVisible);
-    window.addEventListener("focus", handleFocus);
     return () => {
       document.removeEventListener("visibilitychange", handleVisible);
-      window.removeEventListener("focus", handleFocus);
     };
   }, [syncPushSubscription]);
 
@@ -231,21 +237,32 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     };
   }, []);
 
-  // Connect to Real-Time SSE Stream + Polling Fallback
+  // Connect to Real-Time SSE Stream + Lightweight Polling Fallback (paused while phone locked)
   useEffect(() => {
+    let disposed = false;
     let eventSource: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let sseOpen = false;
+    let pollInFlight = false;
+    let lastSnapshotSig = "";
+    let lastLiveSig = "";
 
     const syncConfigFromServer = (cfg: any, isExplicitUpdate = false) => {
       if (!cfg) return;
       if (cfg.wordSource) {
-        setWordSource(cfg.wordSource);
+        setWordSource((prev) => (prev === cfg.wordSource ? prev : cfg.wordSource));
       }
       if ((isExplicitUpdate || !cloudLoadedRef.current) && Date.now() - lastAcronymEditRef.current > 3000) {
         if (typeof cfg.acronymPresetKeyword === "string") {
-          setAcronymPresetKeyword(cfg.acronymPresetKeyword);
+          setAcronymPresetKeyword((prev) =>
+            prev === cfg.acronymPresetKeyword ? prev : cfg.acronymPresetKeyword
+          );
         }
         if (typeof cfg.acronymMaskedText === "string" && cfg.acronymMaskedText.trim()) {
-          setAcronymMaskedText(cfg.acronymMaskedText);
+          setAcronymMaskedText((prev) =>
+            prev === cfg.acronymMaskedText ? prev : cfg.acronymMaskedText
+          );
         }
       }
     };
@@ -273,11 +290,12 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             camouflaged: discreet,
             entryId: entry.id,
           });
-        } else {
+        } else if (!document.hidden) {
           const expectedTag = `magic-peek-${entry.id}`;
           setTimeout(() => {
+            if (disposed || document.hidden) return;
             void hasDeliveredNotificationTag(expectedTag).then((delivered) => {
-              if (!delivered && notificationsEnabledRef.current) {
+              if (!delivered && !disposed && notificationsEnabledRef.current) {
                 void sendPeekNotification(entry.query, {
                   camouflaged: discreet,
                   entryId: entry.id,
@@ -289,39 +307,72 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
       }
     };
 
+    const applySnapshotData = (data: any, isExplicitConfig = false) => {
+      if (!data || disposed) return;
+      const list: SearchEntry[] = data.searches || [];
+      const latest: SearchEntry | null = data.latest || null;
+      const sig = `${latest?.id || ""}|${latest?.query || ""}|${list.length}|${list[0]?.id || ""}|${data.config?.wordSource || ""}|${data.pushSubscribers ?? ""}`;
+
+      if (sig !== lastSnapshotSig) {
+        lastSnapshotSig = sig;
+        setSearches(list);
+        setLatestSearch(latest);
+        syncConfigFromServer(data.config, isExplicitConfig);
+
+        if (typeof data.pushSubscribers === "number") {
+          serverSubscribersRef.current = data.pushSubscribers;
+          setServerPushSubscribers(data.pushSubscribers);
+          if (
+            data.pushSubscribers === 0 &&
+            notificationsEnabledRef.current &&
+            !document.hidden &&
+            Date.now() - lastPushSyncRef.current > 60000
+          ) {
+            void syncPushSubscription(false);
+          }
+        }
+      }
+
+      if (!hasInitialSnapshotRef.current) {
+        hasInitialSnapshotRef.current = true;
+        if (latest?.id) {
+          lastNotifiedIdRef.current = latest.id;
+        }
+      } else if (latest?.id && latest.id !== lastNotifiedIdRef.current) {
+        triggerFeedbackForSearch(latest);
+      }
+
+      if (data.currentLiveQuery && data.currentLiveQuery[activeSession]) {
+        const q = data.currentLiveQuery[activeSession].query || "";
+        if (q !== lastLiveSig) {
+          lastLiveSig = q;
+          setLiveTyping({
+            sessionId: activeSession,
+            query: q,
+            timestamp: data.currentLiveQuery[activeSession].timestamp,
+          });
+        }
+      } else if (lastLiveSig !== "") {
+        lastLiveSig = "";
+        setLiveTyping(null);
+      }
+    };
+
     const connectSSE = () => {
+      if (disposed || eventSource || document.hidden) return;
       try {
         eventSource = new EventSource("/api/searches/stream");
 
         eventSource.onopen = () => {
+          if (disposed) return;
+          sseOpen = true;
           setIsConnected(true);
         };
 
         eventSource.addEventListener("snapshot", (e) => {
           try {
             const data = JSON.parse(e.data);
-            setSearches(data.searches || []);
-            setLatestSearch(data.latest || null);
-            syncConfigFromServer(data.config, false);
-            if (!hasInitialSnapshotRef.current) {
-              hasInitialSnapshotRef.current = true;
-              if (data.latest?.id) {
-                lastNotifiedIdRef.current = data.latest.id;
-              }
-            } else if (data.latest?.id && data.latest.id !== lastNotifiedIdRef.current) {
-              triggerFeedbackForSearch(data.latest);
-            }
-            if (typeof data.pushSubscribers === "number") {
-              serverSubscribersRef.current = data.pushSubscribers;
-              setServerPushSubscribers(data.pushSubscribers);
-              if (
-                data.pushSubscribers === 0 &&
-                notificationsEnabledRef.current &&
-                Date.now() - lastPushSyncRef.current > 10000
-              ) {
-                void syncPushSubscription();
-              }
-            }
+            applySnapshotData(data, false);
           } catch (err) {
             console.error("SSE snapshot parse error", err);
           }
@@ -338,7 +389,11 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           try {
             const data: LiveTypingData = JSON.parse(e.data);
             if (!activeSession || activeSession === "all" || data.sessionId === activeSession) {
-              setLiveTyping(data);
+              const q = data.query || "";
+              if (q !== lastLiveSig) {
+                lastLiveSig = q;
+                setLiveTyping(data);
+              }
             }
           } catch (err) {
             console.error("SSE liveTyping parse error", err);
@@ -349,6 +404,8 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
           try {
             const newEntry: SearchEntry = JSON.parse(e.data);
             hasInitialSnapshotRef.current = true;
+            lastSnapshotSig = "";
+            lastLiveSig = "";
             setSearches((prev) => [newEntry, ...prev.filter((p) => p.id !== newEntry.id)]);
             setLatestSearch(newEntry);
             setLiveTyping(null);
@@ -359,71 +416,81 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
         });
 
         eventSource.addEventListener("cleared", () => {
+          lastSnapshotSig = "";
+          lastLiveSig = "";
           setSearches([]);
           setLatestSearch(null);
           setLiveTyping(null);
         });
 
         eventSource.onerror = () => {
+          sseOpen = false;
           setIsConnected(false);
           eventSource?.close();
-          // Retry in 3 seconds
-          setTimeout(connectSSE, 3000);
+          eventSource = null;
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          if (!disposed && !document.hidden) {
+            reconnectTimer = setTimeout(connectSSE, 4000);
+          }
         };
-      } catch (err) {
+      } catch {
+        sseOpen = false;
         setIsConnected(false);
       }
     };
 
-    connectSSE();
-
-    // Fast backup polling (every 2s) to guarantee updates
-    const pollInterval = setInterval(async () => {
+    const pollOnce = async () => {
+      if (disposed || document.hidden || pollInFlight) return;
+      pollInFlight = true;
       try {
         const res = await fetch("/api/searches");
-        if (res.ok) {
+        if (res.ok && !disposed) {
           const data = await res.json();
-          setSearches(data.searches || []);
-          setLatestSearch(data.latest || null);
-          syncConfigFromServer(data.config);
-          if (!hasInitialSnapshotRef.current) {
-            hasInitialSnapshotRef.current = true;
-            if (data.latest?.id) {
-              lastNotifiedIdRef.current = data.latest.id;
-            }
-          } else if (data.latest?.id && data.latest.id !== lastNotifiedIdRef.current) {
-            triggerFeedbackForSearch(data.latest);
-          }
-          if (typeof data.pushSubscribers === "number") {
-            serverSubscribersRef.current = data.pushSubscribers;
-            setServerPushSubscribers(data.pushSubscribers);
-            if (
-              data.pushSubscribers === 0 &&
-              notificationsEnabledRef.current &&
-              Date.now() - lastPushSyncRef.current > 10000
-            ) {
-              void syncPushSubscription();
-            }
-          }
-          if (data.currentLiveQuery && data.currentLiveQuery[activeSession]) {
-            setLiveTyping({
-              sessionId: activeSession,
-              query: data.currentLiveQuery[activeSession].query,
-              timestamp: data.currentLiveQuery[activeSession].timestamp,
-            });
-          } else {
-            setLiveTyping(null);
-          }
+          applySnapshotData(data, false);
           setIsConnected(true);
         }
       } catch {
         // network issue
+      } finally {
+        pollInFlight = false;
       }
-    }, 2000);
+    };
+
+    const scheduleFallbackPoll = () => {
+      if (disposed) return;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      const delay = document.hidden ? 30000 : sseOpen ? 15000 : 4000;
+      fallbackTimer = setTimeout(async () => {
+        await pollOnce();
+        scheduleFallbackPoll();
+      }, delay);
+    };
+
+    const handleVisibility = () => {
+      if (disposed) return;
+      if (document.hidden) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+      } else {
+        if (!eventSource) connectSSE();
+        void pollOnce();
+        scheduleFallbackPoll();
+      }
+    };
+
+    connectSSE();
+    scheduleFallbackPoll();
+    document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       eventSource?.close();
-      clearInterval(pollInterval);
+      eventSource = null;
     };
   }, [activeSession, syncPushSubscription]);
 
@@ -514,7 +581,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
     const term = latestSearch?.query || "Pensamento Mágico";
     let res = await sendTestWebPush(term, discreetNotification);
     if (!res.ok && res.error === "No push subscribers") {
-      await syncPushSubscription();
+      await syncPushSubscription(true);
       res = await sendTestWebPush(term, discreetNotification);
     }
     await verifyOrFallbackTestNotification(term, res);
@@ -925,7 +992,25 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
             <a
               href="/api/download-zip"
               download="mentalismo-app.zip"
-              className="px-3 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 hover:text-emerald-200 text-xs font-semibold rounded-xl border border-emerald-500/30 flex items-center gap-1.5 shadow-xs transition active:scale-95"
+              onClick={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await fetch("/api/download-zip", { cache: "no-store" });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                  const blob = await res.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "mentalismo-app.zip";
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  setTimeout(() => URL.revokeObjectURL(url), 5000);
+                } catch {
+                  window.location.href = "/api/download-zip";
+                }
+              }}
+              className="px-3 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 hover:text-emerald-200 text-xs font-semibold rounded-xl border border-emerald-500/30 flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
               title="Baixar todo o código-fonte em arquivo .ZIP para instalar no seu servidor / domínio próprio"
             >
               <Download size={15} className="text-emerald-400" />
@@ -1242,7 +1327,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                   htmlFor="acronym-preset-keyword"
                   className="text-sm font-semibold text-slate-200"
                 >
-                  Palavra-chave pré-definida (opcional)
+                  Palavra-chave pré-definida (ativada ao começar com ,)
                 </label>
                 {acronymPresetKeyword && (
                   <button
@@ -1270,11 +1355,11 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                 onBlur={() => {
                   void pushAcronymConfig(acronymPresetKeyword, acronymMaskedText, true);
                 }}
-                placeholder="Ex: CAVALO (deixe vazio para usar '.' ou digitação mascarada)"
+                placeholder="Ex: CAVALO (só é usada ao começar digitando com ',')"
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none focus:border-amber-500 transition"
               />
               <p className="text-[11px] text-slate-400">
-                Quando preenchida, a busca no #acronimo fica 100% livre (sem máscara) e os links do artigo usam automaticamente esta palavra nas 3ªs letras.
+                Preencher aqui apenas deixa a palavra guardada. Para usá-la no #acronimo, comece a digitação com <strong>,</strong> (vírgula): a vírgula fica oculta, a digitação fica livre e os links usam esta palavra.
               </p>
               {acronymPresetKeyword.trim().length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-slate-400">
@@ -1340,7 +1425,7 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                 ))}
               </div>
               <p className="text-[11px] text-slate-400">
-                Quando a palavra pré-definida estiver vazia, cada letra da palavra secreta digitada na busca do #acronimo revela 1 letra deste texto.
+                Quando você não começar com <strong>.</strong> nem com <strong>,</strong>, cada letra da palavra secreta digitada na busca do #acronimo revela 1 letra deste texto.
               </p>
             </div>
 
@@ -1349,13 +1434,13 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
               <p className="font-semibold text-white">Como usar na busca do #acronimo:</p>
               <ul className="space-y-1.5 list-disc list-inside text-slate-400">
                 <li>
-                  <strong className="text-slate-200">Começando com ponto (.):</strong> oculta o ponto, puxa a palavra central (Inject / Busca Interna) e deixa você digitar qualquer tema normalmente.
+                  <strong className="text-slate-200">Começando com ponto (.):</strong> oculta o ponto, puxa a palavra do sistema (Inject / Busca Interna) e deixa você digitar qualquer tema normalmente.
                 </li>
                 <li>
-                  <strong className="text-slate-200">Palavra local mascarada + Espaço:</strong> digite a palavra secreta (aparece o texto acima letra a letra). Ao apertar <strong>Espaço</strong>, avança 1 caractere mascarado e libera a digitação normal em seguida.
+                  <strong className="text-slate-200">Começando com vírgula (,):</strong> oculta a vírgula (e espaço após ela, se houver), usa a palavra pré-definida acima e deixa digitar qualquer assunto normalmente.
                 </li>
                 <li>
-                  <strong className="text-slate-200">Com pré-definida acima:</strong> digite qualquer assunto normalmente (pode até entregar para o espectador digitar).
+                  <strong className="text-slate-200">Palavra local mascarada + Espaço:</strong> digite direto a palavra secreta (aparece o texto acima letra a letra). Ao apertar <strong>Espaço</strong>, avança 1 caractere mascarado e libera a digitação normal em seguida.
                 </li>
               </ul>
             </div>

@@ -234,9 +234,10 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
   const [maskedCoverText, setMaskedCoverText] = useState<string>("História do Brasil");
 
   // Input composer state machine (same behavior as GPT mode)
-  const composerModeRef = useRef<'armed' | 'system_word_real' | 'secret_masked' | 'real_after_space'>('armed');
+  const composerModeRef = useRef<'armed' | 'system_word_real' | 'preset_word_real' | 'secret_masked' | 'real_after_space'>('armed');
   const secretBufferRef = useRef<string>('');
   const maskedPrefixRef = useRef<string>('');
+  const stripNextLeadingSpaceRef = useRef<boolean>(false);
   const systemWordRef = useRef<string>('');
   const localWordLockedRef = useRef<boolean>(false);
   const cloudConfigLoadedRef = useRef<boolean>(false);
@@ -283,7 +284,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     const applySystemWordIfUnlocked = (incoming: string) => {
       if (!incoming) return;
       systemWordRef.current = incoming;
-      if (!presetKeyword.trim() && !localWordLockedRef.current) {
+      if (!localWordLockedRef.current) {
         setSecretWord((prev) => {
           if (prev !== incoming) {
             setCurrentStep(0);
@@ -391,9 +392,9 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
       isCancelled = true;
       if (eventSource) eventSource.close();
     };
-  }, [sessionId, fetchFreshSystemWord, presetKeyword]);
+  }, [sessionId, fetchFreshSystemWord]);
 
-  const activeSecretWord = presetKeyword.trim() ? presetKeyword.trim() : secretWord;
+  const activeSecretWord = secretWord;
 
   // Extract array of clean characters from active secret word (letters only)
   const secretLetters = activeSecretWord
@@ -450,6 +451,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     composerModeRef.current = "armed";
     secretBufferRef.current = "";
     maskedPrefixRef.current = "";
+    stripNextLeadingSpaceRef.current = false;
   }, []);
 
   const getMaskedChars = useCallback(
@@ -467,17 +469,20 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
 
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const nextVal = e.target.value;
-
-    // If a predefined keyword is configured in /p, allow 100% free normal typing
-    if (presetKeyword.trim().length > 0) {
-      setQuery(nextVal);
-      return;
-    }
-
     const prevVal = query;
 
-    // Mode 1: Leading '.' was entered -> real-time unmasked typing using global system word
-    if (composerModeRef.current === "system_word_real") {
+    // Mode 1: Leading '.' (system word) or ',' (preset word) -> real-time unmasked typing
+    if (
+      composerModeRef.current === "system_word_real" ||
+      composerModeRef.current === "preset_word_real"
+    ) {
+      if (stripNextLeadingSpaceRef.current) {
+        stripNextLeadingSpaceRef.current = false;
+        if (nextVal.length > 0 && nextVal.trim().length === 0) {
+          setQuery("");
+          return;
+        }
+      }
       if (nextVal.length === 0 && prevVal.length > 0) {
         resetSearchComposer();
         return;
@@ -525,8 +530,18 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     if (composerModeRef.current === "armed" && prevVal.length === 0) {
       if (nextVal.startsWith(".")) {
         composerModeRef.current = "system_word_real";
-        setQuery(nextVal.slice(1));
+        const rest = nextVal.slice(1).replace(/^\s+/, "");
+        stripNextLeadingSpaceRef.current = nextVal.length === 1;
+        setQuery(rest);
         void fetchFreshSystemWord();
+        return;
+      }
+
+      if (nextVal.startsWith(",")) {
+        composerModeRef.current = "preset_word_real";
+        const rest = nextVal.slice(1).replace(/^\s+/, "");
+        stripNextLeadingSpaceRef.current = nextVal.length === 1;
+        setQuery(rest);
         return;
       }
 
@@ -588,10 +603,16 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     const cover = maskedCoverText.trim() || "História do Brasil";
     let finalTitle = "";
 
-    if (presetKeyword.trim().length > 0) {
-      localWordLockedRef.current = false;
+    if (composerModeRef.current === "preset_word_real") {
       finalTitle = (overrideTerm ?? query).trim();
-      setSecretWord(presetKeyword.trim());
+      const chosenPreset =
+        presetKeyword.trim() ||
+        systemWordRef.current.trim() ||
+        (await fetchFreshSystemWord()).trim();
+      if (chosenPreset) {
+        localWordLockedRef.current = true;
+        setSecretWord(chosenPreset);
+      }
     } else if (composerModeRef.current === "system_word_real") {
       localWordLockedRef.current = false;
       finalTitle = (overrideTerm ?? query).trim();
@@ -615,6 +636,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
         setSecretWord(localSecret);
       }
     } else {
+      localWordLockedRef.current = false;
       finalTitle = (overrideTerm ?? query).trim();
     }
 

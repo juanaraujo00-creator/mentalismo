@@ -12,12 +12,12 @@
     <meta id="app-apple-title" name="apple-mobile-web-app-title" content="Google" />
     <link id="app-apple-icon" rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link id="app-favicon" rel="icon" href="https://www.google.com/favicon.ico" type="image/x-icon" />
-    <link id="app-manifest" rel="manifest" href="/manifest.json" />
     <script>
       (function () {
         var path = window.location.pathname.toLowerCase();
         var hash = window.location.hash.toLowerCase();
         var search = window.location.search.toLowerCase();
+
         var isGpt =
           path === '/g' ||
           path.indexOf('/g/') === 0 ||
@@ -26,6 +26,7 @@
           hash === '#g' ||
           search.indexOf('mode=gpt') !== -1 ||
           search.indexOf('mode=g') !== -1;
+
         var isDesenho =
           path.indexOf('/desenho') !== -1 ||
           hash === '#desenho' ||
@@ -33,16 +34,43 @@
           hash === '#paint' ||
           search.indexOf('mode=desenho') !== -1;
 
-        var manifest = document.getElementById('app-manifest');
+        var isGoogleApp =
+          path === '/google' ||
+          path.indexOf('/google/') === 0 ||
+          hash === '#google' ||
+          search.indexOf('mode=google') !== -1;
+
+        // Normalize /#desenho or /#gpt to scoped paths so manifest scope matches
+        if (isDesenho && path.indexOf('/desenho') === -1) {
+          try {
+            window.history.replaceState(null, '', '/desenho' + window.location.search);
+          } catch (e) {}
+        } else if (isGpt && path !== '/g' && path.indexOf('/g/') !== 0) {
+          try {
+            window.history.replaceState(null, '', '/g' + window.location.search);
+          } catch (e) {}
+        }
+
         var appleIcon = document.getElementById('app-apple-icon');
         var appleTitle = document.getElementById('app-apple-title');
         var appleStatus = document.getElementById('app-apple-status');
         var themeColor = document.getElementById('app-theme-color');
         var favicon = document.getElementById('app-favicon');
 
+        function attachManifest(href) {
+          var existing = document.getElementById('app-manifest');
+          if (!existing) {
+            existing = document.createElement('link');
+            existing.id = 'app-manifest';
+            existing.rel = 'manifest';
+            document.head.appendChild(existing);
+          }
+          existing.setAttribute('href', href);
+        }
+
         if (isGpt) {
           document.title = 'ChatGPT';
-          if (manifest) manifest.setAttribute('href', '/manifest-gpt.json');
+          attachManifest('/manifest-gpt.json');
           if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon-gpt.png');
           if (appleTitle) appleTitle.setAttribute('content', 'ChatGPT');
           if (appleStatus) appleStatus.setAttribute('content', 'black-translucent');
@@ -50,12 +78,20 @@
           if (favicon) favicon.setAttribute('href', '/pwa-gpt-192.png');
         } else if (isDesenho) {
           document.title = 'SketchPad';
-          if (manifest) manifest.setAttribute('href', '/manifest-desenho.json');
+          attachManifest('/manifest-desenho.json');
           if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon-desenho.png');
           if (appleTitle) appleTitle.setAttribute('content', 'SketchPad');
           if (appleStatus) appleStatus.setAttribute('content', 'default');
           if (themeColor) themeColor.setAttribute('content', '#ffffff');
           if (favicon) favicon.setAttribute('href', '/pwa-desenho-192.png');
+        } else if (isGoogleApp) {
+          document.title = 'Google';
+          attachManifest('/manifest-google.json');
+          if (appleIcon) appleIcon.setAttribute('href', '/apple-touch-icon.png');
+          if (appleTitle) appleTitle.setAttribute('content', 'Google');
+          if (appleStatus) appleStatus.setAttribute('content', 'default');
+          if (themeColor) themeColor.setAttribute('content', '#ffffff');
+          if (favicon) favicon.setAttribute('href', 'https://www.google.com/favicon.ico');
         }
       })();
     </script>

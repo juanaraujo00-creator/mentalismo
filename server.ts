@@ -201,13 +201,13 @@ const sseClients: Response[] = [];
 
 function notifyClients(eventType: string, data: any) {
   const payload = `event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`;
-  sseClients.forEach((client) => {
+  for (let i = sseClients.length - 1; i >= 0; i--) {
     try {
-      client.write(payload);
+      sseClients[i].write(payload);
     } catch {
-      // client disconnected
+      sseClients.splice(i, 1);
     }
-  });
+  }
 }
 
 function getPublicSnapshot() {
@@ -406,7 +406,18 @@ async function startServer() {
 
     sseClients.push(res);
 
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        clearInterval(heartbeat);
+        const idx = sseClients.indexOf(res);
+        if (idx !== -1) sseClients.splice(idx, 1);
+      }
+    }, 25000);
+
     req.on("close", () => {
+      clearInterval(heartbeat);
       const index = sseClients.indexOf(res);
       if (index !== -1) {
         sseClients.splice(index, 1);

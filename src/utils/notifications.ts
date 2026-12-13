@@ -89,20 +89,20 @@ function arrayBufferToBase64Url(buffer: ArrayBuffer | null): string {
   return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function getOrRegisterServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+async function getOrRegisterServiceWorker(forceUpdate = false): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === "undefined" || !("serviceWorker" in navigator)) return null;
   try {
     let reg = await navigator.serviceWorker.getRegistration("/");
     if (!reg) {
       reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => undefined);
     }
-    if (reg) {
+    if (reg && forceUpdate) {
       await reg.update().catch(() => {});
-      if (reg.active) return reg;
     }
+    if (reg?.active) return reg;
     const readyReg = await Promise.race([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
     ]);
     return readyReg || reg || null;
   } catch {
@@ -137,7 +137,7 @@ export async function subscribeToWebPush(options?: {
     const { publicKey } = await keyRes.json();
     if (!publicKey) return { ok: false, reason: "no_public_key" };
 
-    const reg = await getOrRegisterServiceWorker();
+    const reg = await getOrRegisterServiceWorker(Boolean(options?.forceNew));
     if (!reg?.pushManager) return { ok: false, reason: "sw_not_ready" };
 
     let sub = await reg.pushManager.getSubscription();
@@ -200,11 +200,14 @@ export async function unsubscribeFromWebPush(): Promise<void> {
 }
 
 export async function hasDeliveredNotificationTag(tag: string): Promise<boolean> {
-  if (!tag) return false;
+  if (!tag || typeof window === "undefined" || !("serviceWorker" in navigator)) return false;
   try {
-    const reg = await getOrRegisterServiceWorker();
+    const reg = await navigator.serviceWorker.getRegistration("/");
     if (!reg?.getNotifications) return false;
-    const list = await reg.getNotifications({ tag });
+    const list = await Promise.race([
+      reg.getNotifications({ tag }),
+      new Promise<Notification[]>((resolve) => setTimeout(() => resolve([]), 600)),
+    ]);
     return list.length > 0;
   } catch {
     return false;
