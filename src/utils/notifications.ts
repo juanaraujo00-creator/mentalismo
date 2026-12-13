@@ -89,9 +89,31 @@ function arrayBufferToBase64Url(buffer: ArrayBuffer | null): string {
   return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+async function getOrRegisterServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === "undefined" || !("serviceWorker" in navigator)) return null;
+  try {
+    let reg = await navigator.serviceWorker.getRegistration("/");
+    if (!reg) {
+      reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => undefined);
+    }
+    if (reg) {
+      await reg.update().catch(() => {});
+      if (reg.active) return reg;
+    }
+    const readyReg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+    ]);
+    return readyReg || reg || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function subscribeToWebPush(options?: {
   discreet?: boolean;
   sessionId?: string;
+  forceNew?: boolean;
 }): Promise<{ ok: boolean; endpoint?: string; reason?: string }> {
   if (typeof window === "undefined") {
     return { ok: false, reason: "ssr" };
@@ -115,14 +137,14 @@ export async function subscribeToWebPush(options?: {
     const { publicKey } = await keyRes.json();
     if (!publicKey) return { ok: false, reason: "no_public_key" };
 
-    const reg = await Promise.race([
-      navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-    ]);
+    const reg = await getOrRegisterServiceWorker();
     if (!reg?.pushManager) return { ok: false, reason: "sw_not_ready" };
 
     let sub = await reg.pushManager.getSubscription();
-    if (sub) {
+    if (sub && options?.forceNew) {
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
+    } else if (sub) {
       const currentKey = arrayBufferToBase64Url(sub.options?.applicationServerKey || null);
       if (currentKey && currentKey !== publicKey) {
         await sub.unsubscribe().catch(() => {});
@@ -177,38 +199,71 @@ export async function unsubscribeFromWebPush(): Promise<void> {
   }
 }
 
+export async function hasDeliveredNotificationTag(tag: string): Promise<boolean> {
+  if (!tag) return false;
+  try {
+    const reg = await getOrRegisterServiceWorker();
+    if (!reg?.getNotifications) return false;
+    const list = await reg.getNotifications({ tag });
+    return list.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function sendTestWebPush(
   query: string,
   discreet: boolean
-): Promise<{ ok: boolean; sent?: number; error?: string }> {
+): Promise<{ ok: boolean; sent?: number; error?: string; testTag: string; entryId: string }> {
+  const entryId = `test-${Date.now()}`;
+  const testTag = `magic-peek-${entryId}`;
   try {
     const res = await fetch("/api/push/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, discreet }),
+      body: JSON.stringify({ query, discreet, entryId }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.success) {
-      return { ok: true, sent: data.sent };
+      return {
+        ok: true,
+        sent: data.sent,
+        testTag: data.tag || testTag,
+        entryId: data.entryId || entryId,
+      };
     }
-    sendPeekNotification(query, { camouflaged: discreet });
-    return { ok: false, sent: data?.sent || 0, error: data?.error || `HTTP ${res.status}` };
+    await sendPeekNotification(query, { camouflaged: discreet, entryId });
+    return {
+      ok: false,
+      sent: data?.sent || 0,
+      error: data?.error || `HTTP ${res.status}`,
+      testTag: data?.tag || testTag,
+      entryId: data?.entryId || entryId,
+    };
   } catch (err: any) {
-    sendPeekNotification(query, { camouflaged: discreet });
-    return { ok: false, error: err?.message || "network_error" };
+    await sendPeekNotification(query, { camouflaged: discreet, entryId });
+    return {
+      ok: false,
+      error: err?.message || "network_error",
+      testTag,
+      entryId,
+    };
   }
 }
 
-export function sendPeekNotification(
+export async function sendPeekNotification(
   query: string,
   options?: {
     camouflaged?: boolean;
     customTitle?: string;
     entryId?: string;
   }
-) {
-  if (typeof window === "undefined" || !("Notification" in window) || Notification.permission !== "granted") {
-    return;
+): Promise<{ ok: boolean; error?: string }> {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    return { ok: false, error: "Navegador sem suporte a notificações" };
+  }
+  if (Notification.permission !== "granted") {
+    return { ok: false, error: `Permissão: ${Notification.permission}` };
   }
 
   const isCamouflaged = options?.camouflaged ?? false;
@@ -218,33 +273,34 @@ export function sendPeekNotification(
   const body = query;
   const tag = options?.entryId ? `magic-peek-${options.entryId}` : `magic-peek-${Date.now()}`;
 
-  // Try Service Worker registration first (standard for Android & iOS PWA)
+  // Try Service Worker registration first (required on Android Chrome)
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker
-      .getRegistration()
-      .then((reg) => reg || navigator.serviceWorker.ready)
-      .then((reg) => {
-        if (!reg) throw new Error("No SW registration");
-        return reg.showNotification(title, {
-          body: body,
-          icon: "/pwa-192x192.png",
-          badge: "/pwa-192x192.png",
-          tag,
-          renotify: true,
-          vibrate: [200, 100, 200, 100, 300] as any,
-          data: { url: "/p" },
-        } as any);
-      })
-      .catch((e) => {
-        console.warn("ServiceWorker showNotification failed, trying standard Notification:", e);
-        fallbackNotification(title, body, tag);
-      });
-  } else {
-    fallbackNotification(title, body, tag);
+    try {
+      const reg = await getOrRegisterServiceWorker();
+      if (!reg) throw new Error("Service Worker indisponível");
+      await reg.showNotification(title, {
+        body,
+        icon: "/pwa-192x192.png",
+        badge: "/pwa-192x192.png",
+        tag,
+        renotify: true,
+        silent: false,
+        timestamp: Date.now(),
+        vibrate: [200, 100, 200, 100, 300] as any,
+        data: { url: "/p" },
+      } as any);
+      return { ok: true };
+    } catch (e: any) {
+      console.warn("ServiceWorker showNotification failed, trying standard Notification:", e);
+      const fb = fallbackNotification(title, body, tag);
+      return fb.ok ? fb : { ok: false, error: e?.message || fb.error };
+    }
   }
+
+  return fallbackNotification(title, body, tag);
 }
 
-function fallbackNotification(title: string, body: string, tag: string) {
+function fallbackNotification(title: string, body: string, tag: string): { ok: boolean; error?: string } {
   try {
     const notification = new Notification(title, {
       body: body,
@@ -257,7 +313,9 @@ function fallbackNotification(title: string, body: string, tag: string) {
         notification.close();
       } catch {}
     }, 15000);
-  } catch (e) {
+    return { ok: true };
+  } catch (e: any) {
     console.warn("Fallback Notification error:", e);
+    return { ok: false, error: e?.message || "Notification error" };
   }
 }
