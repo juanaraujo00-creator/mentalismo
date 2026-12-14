@@ -233,9 +233,10 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
   const [presetKeyword, setPresetKeyword] = useState<string>("");
   const [maskedCoverText, setMaskedCoverText] = useState<string>("História do Brasil");
 
-  // Input composer state machine (same behavior as GPT mode)
-  const composerModeRef = useRef<'armed' | 'system_word_real' | 'preset_word_real' | 'secret_masked' | 'real_after_space'>('armed');
+  // Input composer state machine (same behavior as GPT mode + leading-space capture in #acronimo)
+  const composerModeRef = useRef<'armed' | 'system_word_real' | 'preset_word_real' | 'space_secret_visible' | 'space_secret_done' | 'secret_masked' | 'real_after_space'>('armed');
   const secretBufferRef = useRef<string>('');
+  const spaceSecretWordRef = useRef<string>('');
   const maskedPrefixRef = useRef<string>('');
   const stripNextLeadingSpaceRef = useRef<boolean>(false);
   const systemWordRef = useRef<string>('');
@@ -450,6 +451,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     setSuggestions([]);
     composerModeRef.current = "armed";
     secretBufferRef.current = "";
+    spaceSecretWordRef.current = "";
     maskedPrefixRef.current = "";
     stripNextLeadingSpaceRef.current = false;
   }, []);
@@ -487,6 +489,40 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
         resetSearchComposer();
         return;
       }
+      setQuery(nextVal);
+      return;
+    }
+
+    // Mode 1b: Leading Space -> type secret word visibly until next Space, then capture & clear bar
+    if (composerModeRef.current === "space_secret_visible") {
+      if (nextVal.length === 0 && prevVal.length > 0) {
+        resetSearchComposer();
+        return;
+      }
+      if (nextVal.trim().length === 0) {
+        setQuery("");
+        return;
+      }
+      const spaceIdx = nextVal.indexOf(" ");
+      if (spaceIdx !== -1) {
+        const captured = nextVal.slice(0, spaceIdx).trim();
+        const remainder = nextVal.slice(spaceIdx + 1).replace(/^\s+/, "");
+        if (captured.length > 0) {
+          spaceSecretWordRef.current = captured;
+          localWordLockedRef.current = true;
+          setSecretWord(captured);
+          setCurrentStep(0);
+          composerModeRef.current = "space_secret_done";
+          setQuery(remainder);
+          return;
+        }
+      }
+      setQuery(nextVal.replace(/^\s+/, ""));
+      return;
+    }
+
+    // Mode 1c: Secret word already captured after closing Space -> type visible search topic freely
+    if (composerModeRef.current === "space_secret_done") {
       setQuery(nextVal);
       return;
     }
@@ -545,8 +581,24 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
         return;
       }
 
-      if (nextVal.trim().length === 0) {
-        setQuery("");
+      if (nextVal.startsWith(" ")) {
+        composerModeRef.current = "space_secret_visible";
+        const afterLeading = nextVal.slice(1).replace(/^\s+/, "");
+        const spaceIdx = afterLeading.indexOf(" ");
+        if (spaceIdx !== -1) {
+          const captured = afterLeading.slice(0, spaceIdx).trim();
+          const remainder = afterLeading.slice(spaceIdx + 1).replace(/^\s+/, "");
+          if (captured.length > 0) {
+            spaceSecretWordRef.current = captured;
+            localWordLockedRef.current = true;
+            setSecretWord(captured);
+            setCurrentStep(0);
+            composerModeRef.current = "space_secret_done";
+            setQuery(remainder);
+            return;
+          }
+        }
+        setQuery(afterLeading);
         return;
       }
 
@@ -603,7 +655,14 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     const cover = maskedCoverText.trim() || "História do Brasil";
     let finalTitle = "";
 
-    if (composerModeRef.current === "preset_word_real") {
+    if (composerModeRef.current === "space_secret_done") {
+      finalTitle = (overrideTerm ?? query).trim();
+      const chosen = spaceSecretWordRef.current.trim();
+      if (chosen) {
+        localWordLockedRef.current = true;
+        setSecretWord(chosen);
+      }
+    } else if (composerModeRef.current === "preset_word_real") {
       finalTitle = (overrideTerm ?? query).trim();
       const chosenPreset =
         presetKeyword.trim() ||
@@ -663,9 +722,9 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     loadArticle(clickedTerm);
   };
 
-  // Autocomplete suggestions
+  // Autocomplete suggestions (suppressed while typing secret word after leading Space)
   useEffect(() => {
-    if (query.trim()) {
+    if (query.trim() && composerModeRef.current !== "space_secret_visible") {
       setSuggestions([
         query,
         `${query} (história)`,

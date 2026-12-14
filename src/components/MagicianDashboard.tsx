@@ -1440,6 +1440,9 @@ export const MagicianDashboard: React.FC<MagicianDashboardProps> = ({
                   <strong className="text-slate-200">Começando com vírgula (,):</strong> oculta a vírgula (e espaço após ela, se houver), usa a palavra pré-definida acima e deixa digitar qualquer assunto normalmente.
                 </li>
                 <li>
+                  <strong className="text-slate-200">Começando com Espaço:</strong> digite a palavra secreta visível e aperte <strong>Espaço</strong> novamente — ela é gravada para o force e apagada da barra na hora, deixando digitar qualquer tema de busca livremente.
+                </li>
+                <li>
                   <strong className="text-slate-200">Palavra local mascarada + Espaço:</strong> digite direto a palavra secreta (aparece o texto acima letra a letra). Ao apertar <strong>Espaço</strong>, avança 1 caractere mascarado e libera a digitação normal em seguida.
                 </li>
               </ul>
