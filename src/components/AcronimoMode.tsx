@@ -232,6 +232,10 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [presetKeyword, setPresetKeyword] = useState<string>("");
   const [maskedCoverText, setMaskedCoverText] = useState<string>("História do Brasil");
+  const [systemPeekWord, setSystemPeekWord] = useState<string>("");
+  const [showSystemPeek, setShowSystemPeek] = useState<boolean>(false);
+  const [wordSource, setWordSource] = useState<"internal" | "inject">("inject");
+  const [isSwitchingSource, setIsSwitchingSource] = useState<boolean>(false);
 
   // Input composer state machine (same behavior as GPT mode + leading-space capture in #acronimo)
   const composerModeRef = useRef<'armed' | 'system_word_real' | 'preset_word_real' | 'space_secret_visible' | 'space_secret_done' | 'secret_masked' | 'real_after_space'>('armed');
@@ -252,6 +256,9 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
       const res = await fetch("/api/searches");
       if (res.ok) {
         const data = await res.json();
+        if (data.config?.wordSource === "internal" || data.config?.wordSource === "inject") {
+          setWordSource(data.config.wordSource);
+        }
         if (!cloudConfigLoadedRef.current) {
           if (typeof data.config?.acronymPresetKeyword === "string") {
             setPresetKeyword(data.config.acronymPresetKeyword);
@@ -266,9 +273,8 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
             ? data.currentLiveQuery[sessionId].query.trim()
             : "";
         const resolved = latestQuery || liveQuery || "";
-        if (resolved) {
-          systemWordRef.current = resolved;
-        }
+        systemWordRef.current = resolved;
+        setSystemPeekWord(resolved);
         return resolved;
       }
     } catch (e) {
@@ -282,10 +288,10 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
     let eventSource: EventSource | null = null;
     let isCancelled = false;
 
-    const applySystemWordIfUnlocked = (incoming: string) => {
-      if (!incoming) return;
+    const applySystemWord = (incoming: string) => {
       systemWordRef.current = incoming;
-      if (!localWordLockedRef.current) {
+      setSystemPeekWord(incoming);
+      if (incoming && !localWordLockedRef.current) {
         setSecretWord((prev) => {
           if (prev !== incoming) {
             setCurrentStep(0);
@@ -306,7 +312,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
 
     void fetchFreshSystemWord().then((resolved) => {
       if (!isCancelled && resolved) {
-        applySystemWordIfUnlocked(resolved);
+        applySystemWord(resolved);
       }
     });
 
@@ -317,6 +323,9 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
           try {
             const data = JSON.parse(e.data);
             if (isCancelled) return;
+            if (data.config?.wordSource === "internal" || data.config?.wordSource === "inject") {
+              setWordSource(data.config.wordSource);
+            }
             if (!cloudConfigLoadedRef.current) {
               if (typeof data.config?.acronymPresetKeyword === "string") {
                 setPresetKeyword(data.config.acronymPresetKeyword);
@@ -331,15 +340,16 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
                 ? data.currentLiveQuery[sessionId].query.trim()
                 : "";
             const incoming = latestQuery || liveQuery || "";
-            if (incoming) {
-              applySystemWordIfUnlocked(incoming);
-            }
+            applySystemWord(incoming);
           } catch {}
         });
         eventSource.addEventListener("configUpdate", (e) => {
           try {
             const cfg = JSON.parse(e.data);
             if (isCancelled || !cfg) return;
+            if (cfg.wordSource === "internal" || cfg.wordSource === "inject") {
+              setWordSource(cfg.wordSource);
+            }
             if (typeof cfg.acronymPresetKeyword === "string") {
               setPresetKeyword(cfg.acronymPresetKeyword);
             }
@@ -359,9 +369,7 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
               newEntry.sessionId === sessionId ||
               sessionId === "default"
             ) {
-              if (newEntry.query && newEntry.query.trim()) {
-                applySystemWordIfUnlocked(newEntry.query.trim());
-              }
+              applySystemWord(newEntry.query ? newEntry.query.trim() : "");
             }
           } catch {}
         });
@@ -372,11 +380,19 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
               !isCancelled &&
               typeof data?.query === "string" &&
               data.query.trim() &&
-              (!sessionId || sessionId === "default" || data.sessionId === sessionId)
+              (!sessionId || sessionId === "all" || sessionId === "default" || data.sessionId === sessionId)
             ) {
-              systemWordRef.current = data.query.trim();
+              const liveQ = data.query.trim();
+              systemWordRef.current = liveQ;
+              setSystemPeekWord(liveQ);
             }
           } catch {}
+        });
+        eventSource.addEventListener("cleared", () => {
+          if (!isCancelled) {
+            systemWordRef.current = "";
+            setSystemPeekWord("");
+          }
         });
         eventSource.onerror = () => {
           eventSource?.close();
@@ -394,6 +410,49 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
       if (eventSource) eventSource.close();
     };
   }, [sessionId, fetchFreshSystemWord]);
+
+  const handleToggleWordSource = async () => {
+    if (isSwitchingSource) return;
+    const nextSource: "internal" | "inject" = wordSource === "inject" ? "internal" : "inject";
+    setWordSource(nextSource);
+    setIsSwitchingSource(true);
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wordSource: nextSource }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.config?.wordSource === "internal" || data.config?.wordSource === "inject") {
+          setWordSource(data.config.wordSource);
+        }
+        if (data.snapshot) {
+          const latestQuery =
+            typeof data.snapshot.latest?.query === "string"
+              ? data.snapshot.latest.query.trim()
+              : "";
+          const liveQuery =
+            typeof data.snapshot.currentLiveQuery?.[sessionId]?.query === "string"
+              ? data.snapshot.currentLiveQuery[sessionId].query.trim()
+              : "";
+          const resolved = latestQuery || liveQuery || "";
+          systemWordRef.current = resolved;
+          setSystemPeekWord(resolved);
+          if (resolved && !localWordLockedRef.current) {
+            setSecretWord((prev) => {
+              if (prev !== resolved) setCurrentStep(0);
+              return resolved;
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Error toggling word source in Acronym mode", err);
+    } finally {
+      setIsSwitchingSource(false);
+    }
+  };
 
   const activeSecretWord = secretWord;
 
@@ -1103,6 +1162,32 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
         </main>
       )}
 
+      {/* Discreet Peek Banner (toggled by "Desenvolvedores" in footer) */}
+      {showSystemPeek && (
+        <div
+          onClick={() => setShowSystemPeek(false)}
+          className="bg-slate-900/95 text-white px-4 py-2.5 flex items-center justify-between gap-3 shadow-md border-t border-slate-800 cursor-pointer animate-fade-in"
+        >
+          <div className="flex items-center gap-2 overflow-hidden">
+            <span className="text-xs text-slate-400 shrink-0">Palavra (.):</span>
+            {systemPeekWord ? (
+              <span className="text-sm sm:text-base font-bold text-white tracking-wide truncate">
+                "{systemPeekWord}"
+              </span>
+            ) : (
+              <span className="text-xs text-slate-400 italic truncate">
+                {wordSource === "inject"
+                  ? "Aguardando palavra do Inject..."
+                  : "Aguardando espectador digitar no Google/Wikipédia..."}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded border border-slate-700 shrink-0">
+            Toque para ocultar
+          </span>
+        </div>
+      )}
+
       {/* Authentic Wikipedia Footer */}
       <footer className="bg-[#eaecf0] border-t border-[#a2a9b1] py-6 px-4 text-center text-xs text-[#54595d] mt-auto">
         <div className="max-w-4xl mx-auto space-y-2">
@@ -1111,11 +1196,32 @@ export const AcronimoMode: React.FC<AcronimoModeProps> = ({
             termos adicionais podem ser aplicados.
           </p>
           <div className="flex flex-wrap justify-center gap-4 text-[#3366cc]">
-            <a href="#" className="hover:underline">Política de privacidade</a>
-            <a href="#" className="hover:underline">Sobre a Wikipédia</a>
-            <a href="#" className="hover:underline">Avisos gerais</a>
-            <a href="#" className="hover:underline">Versão móvel</a>
-            <a href="#" className="hover:underline">Desenvolvedores</a>
+            <a href="#" onClick={(e) => e.preventDefault()} className="hover:underline">Política de privacidade</a>
+            <a href="#" onClick={(e) => e.preventDefault()} className="hover:underline">Sobre a Wikipédia</a>
+            <a href="#" onClick={(e) => e.preventDefault()} className="hover:underline">Avisos gerais</a>
+            <button
+              type="button"
+              onClick={() => void handleToggleWordSource()}
+              disabled={isSwitchingSource}
+              className="hover:underline cursor-pointer disabled:opacity-60"
+              title={
+                wordSource === "inject"
+                  ? "Modo atual: Inject (toque para mudar para Interna)"
+                  : "Modo atual: Interna (toque para capturar Inject)"
+              }
+            >
+              {isSwitchingSource ? "..." : wordSource === "inject" ? "Inject" : "Interna"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowSystemPeek((prev) => !prev);
+                void fetchFreshSystemWord();
+              }}
+              className="hover:underline cursor-pointer"
+            >
+              Desenvolvedores
+            </button>
           </div>
         </div>
       </footer>
