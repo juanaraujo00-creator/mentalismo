@@ -17,6 +17,16 @@ import { ChatMessage, MagicConfig, SimulatedThread } from './types/magic';
 
 const STORAGE_KEY = 'gpt_chat_magic_config_v1';
 
+const DEFAULT_CATEGORY_FORCES: MagicConfig['categoryForces'] = {
+  palavras: '',
+  filmes: '',
+  musicas: '',
+  animais: '',
+  paises: '',
+  objetos: '',
+  famosos: '',
+};
+
 const DEFAULT_CONFIG: MagicConfig = {
   presetKeyword: '',
   maskedTyping: true,
@@ -26,6 +36,7 @@ const DEFAULT_CONFIG: MagicConfig = {
   advanceMode: 'auto',
   showDiscreetCue: false,
   theme: 'dark',
+  categoryForces: { ...DEFAULT_CATEGORY_FORCES },
 };
 
 const SIMULATED_THREADS: SimulatedThread[] = [
@@ -126,7 +137,7 @@ function generateConversationalFallback(prompt: string): string {
   if (/capital.*brasil/.test(lower)) {
     return 'A capital do Brasil é Brasília.';
   }
-  return 'Entendi! Posso ajudar com isso. Se quiser que eu gere uma lista aleatória de palavras, filmes, músicas ou qualquer outra categoria, é só pedir.';
+  return 'Entendi! Posso ajudar com isso. Se quiser que eu gere uma lista aleatória de palavras, filmes, músicas, animais, países, objetos, famosos ou qualquer outra categoria, é só pedir.';
 }
 
 export default function App({ sessionId = 'default' }: GptAppProps) {
@@ -134,7 +145,15 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return { ...DEFAULT_CONFIG, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        return {
+          ...DEFAULT_CONFIG,
+          ...parsed,
+          categoryForces: {
+            ...DEFAULT_CATEGORY_FORCES,
+            ...(parsed?.categoryForces || {}),
+          },
+        };
       }
     } catch {
       // ignore storage errors
@@ -150,6 +169,9 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
   const [modelMenuOpen, setModelMenuOpen] = useState<boolean>(false);
   const [selectedModel, setSelectedModel] = useState<'ChatGPT 4o' | 'ChatGPT o3-mini'>('ChatGPT 4o');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  // Alternate single-word force mode (toggled by clicking the welcome logo)
+  const [forceMode, setForceMode] = useState<boolean>(false);
+  const [forceConsumed, setForceConsumed] = useState<boolean>(false);
 
   // Composer state
   const [inputText, setInputText] = useState<string>('');
@@ -362,7 +384,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     e.target.style.height = 'auto';
     e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
 
-    if (!isFreshChatReady) {
+    if (!isFreshChatReady || forceMode) {
       setInputText(nextVal);
       return;
     }
@@ -519,7 +541,10 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     let visiblePrompt = '';
     let rawKeyword = '';
 
-    if (isFreshChatReady && composerModeRef.current === 'preset_word_real') {
+    if (forceMode) {
+      visiblePrompt = inputText.trim();
+      rawKeyword = '';
+    } else if (isFreshChatReady && composerModeRef.current === 'preset_word_real') {
       visiblePrompt = inputText.trim();
       if (!visiblePrompt) return;
       rawKeyword =
@@ -544,8 +569,12 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
 
     if (!visiblePrompt) return;
 
-    const normalizedForce = normalizeKeyword(rawKeyword);
+    const normalizedForce = forceMode ? '' : normalizeKeyword(rawKeyword);
     const spec = parsePromptToListSpec(visiblePrompt);
+    const singleForceWord =
+      forceMode && !forceConsumed && spec.isListRequest
+        ? (config.categoryForces?.[spec.category] || '').trim()
+        : '';
 
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
@@ -564,6 +593,7 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
             introText: spec.introText,
             forceKeyword: normalizedForce,
             letterPosition: config.letterPosition,
+            singleForceWord: singleForceWord || undefined,
           },
         }
       : {
@@ -581,13 +611,15 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
       }
     });
   }, [
+    config.categoryForces,
     config.coverPrompt,
     config.letterPosition,
     config.presetKeyword,
     fetchFreshSystemWord,
+    forceConsumed,
+    forceMode,
     inputText,
     isFreshChatReady,
-    messages.length,
     resetComposer,
   ]);
 
@@ -650,6 +682,17 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
     if (config.advanceMode === 'manual' && messages.some((m) => m.listSpec)) {
       setManualAdvanceTrigger((n) => n + 1);
     }
+  };
+
+  const handleToggleForceMode = () => {
+    setForceMode((prev) => {
+      const next = !prev;
+      setForceConsumed(false);
+      if (next) {
+        resetComposer();
+      }
+      return next;
+    });
   };
 
   return (
@@ -760,10 +803,19 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
           className="flex-1 overflow-y-auto chat-scroll px-4"
         >
           {messages.length === 0 ? (
-            <div className="h-full max-w-3xl mx-auto flex flex-col items-center justify-center pb-12">
-              <div className="w-11 h-11 rounded-full border border-neutral-200 dark:border-white/15 flex items-center justify-center text-neutral-800 dark:text-white mb-5">
+            <div
+              className={`h-full max-w-3xl mx-auto flex flex-col items-center transition-all duration-300 ${
+                forceMode ? 'justify-start pt-10 md:pt-16' : 'justify-center pb-12'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={handleToggleForceMode}
+                className="w-11 h-11 rounded-full border border-neutral-200 dark:border-white/15 flex items-center justify-center text-neutral-800 dark:text-white mb-5 cursor-pointer active:scale-95 transition-transform"
+                aria-label="ChatGPT"
+              >
                 <ChatBrandMark className="w-6 h-6" />
-              </div>
+              </button>
 
               <h1 className="font-display text-2xl md:text-[28px] font-semibold text-center text-neutral-900 dark:text-white tracking-tight text-balance">
                 Como posso ajudar hoje?
@@ -798,6 +850,8 @@ export default function App({ sessionId = 'default' }: GptAppProps) {
                             showDiscreetCue={config.showDiscreetCue}
                             scrollContainerRef={scrollContainerRef}
                             manualAdvanceTrigger={manualAdvanceTrigger}
+                            singleForceWord={msg.listSpec.singleForceWord}
+                            onSingleForceApplied={() => setForceConsumed(true)}
                           />
                         ) : (
                           <p className="text-[15px] md:text-[16px] leading-relaxed whitespace-pre-line text-neutral-800 dark:text-[#ececec]">
