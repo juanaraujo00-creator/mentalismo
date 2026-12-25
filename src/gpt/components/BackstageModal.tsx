@@ -1,7 +1,17 @@
 import { Eye, EyeOff, RotateCcw, Sparkles, X } from 'lucide-react';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { normalizeKeyword } from '../data/wordBanks';
-import { AdvanceMode, MagicConfig } from '../types/magic';
+import { AdvanceMode, ListCategory, MagicConfig } from '../types/magic';
+
+const CATEGORY_FORCE_FIELDS: { key: ListCategory; label: string; placeholder: string }[] = [
+  { key: 'palavras', label: 'Palavras aleatórias', placeholder: 'Ex: Liberdade' },
+  { key: 'filmes', label: 'Filmes', placeholder: 'Ex: Matrix' },
+  { key: 'musicas', label: 'Músicas', placeholder: 'Ex: Evidências' },
+  { key: 'animais', label: 'Animais', placeholder: 'Ex: Elefante' },
+  { key: 'paises', label: 'Países e cidades', placeholder: 'Ex: Japão' },
+  { key: 'objetos', label: 'Objetos', placeholder: 'Ex: Relógio' },
+  { key: 'famosos', label: 'Famosos', placeholder: 'Ex: Neymar' },
+];
 
 interface BackstageModalProps {
   isOpen: boolean;
@@ -71,7 +81,7 @@ export function BackstageModal({
                 digitada revela 1 caractere do texto disfarçado. Ao pressionar{' '}
                 <strong>espaço</strong>, o espaço segue 1 caractere mascarado (sem digitar espaço
                 visível) e, a partir dali, você digita livremente em tempo real o tema desejado
-                (palavras, músicas, filmes, animais ou países). Essa palavra vale apenas aqui e não
+                (palavras, músicas, filmes, animais, países, objetos ou famosos). Essa palavra vale apenas aqui e não
                 altera os outros modos.
               </li>
               <li>
@@ -320,6 +330,48 @@ export function BackstageModal({
                 }`}
               />
             </button>
+          </div>
+
+          {/* Per-category single force words (logo-toggled mode) */}
+          <div className="space-y-3 pt-2 border-t border-neutral-200 dark:border-white/10">
+            <div>
+              <p className="text-sm font-medium text-neutral-900 dark:text-white">
+                Palavras de force por categoria (toque no logo inicial)
+              </p>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Toque no logo acima de &quot;Como posso ajudar hoje?&quot; para alternar o modo
+                (ele sobe quando armado). O 1º scroll é livre; ao clicar para parar o scroll
+                seguinte, força a 1ª palavra visível da lista e desarma até alternar novamente.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {CATEGORY_FORCE_FIELDS.map(({ key, label, placeholder }) => (
+                <div key={key} className="space-y-1">
+                  <label
+                    htmlFor={`cat-force-${key}`}
+                    className="text-xs font-medium text-neutral-600 dark:text-neutral-300"
+                  >
+                    {label}
+                  </label>
+                  <input
+                    id={`cat-force-${key}`}
+                    type="text"
+                    value={config.categoryForces?.[key] ?? ''}
+                    onChange={(e) =>
+                      onChange({
+                        ...config,
+                        categoryForces: {
+                          ...config.categoryForces,
+                          [key]: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder={placeholder}
+                    className="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-[#2f2f2f] border border-neutral-200 dark:border-white/10 text-sm text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+                  />
+                </div>
+              ))}
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-4 pt-2 border-t border-neutral-200 dark:border-white/10">

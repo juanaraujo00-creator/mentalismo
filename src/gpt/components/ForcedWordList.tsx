@@ -39,6 +39,9 @@ interface ForcedWordListProps {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   manualAdvanceTrigger: number;
   onStepChange?: (stepIndex: number, totalSteps: number) => void;
+  /** Single forced word for the alternate mode (placed at top visible row on stop-tap after 1st demo scroll) */
+  singleForceWord?: string;
+  onSingleForceApplied?: () => void;
 }
 
 export function ForcedWordList({
@@ -53,6 +56,8 @@ export function ForcedWordList({
   scrollContainerRef,
   manualAdvanceTrigger,
   onStepChange,
+  singleForceWord,
+  onSingleForceApplied,
 }: ForcedWordListProps) {
   const [items, setItems] = useState<string[]>(() => generateInitialList(category, count));
   const [streamedCount, setStreamedCount] = useState<number>(0);
@@ -334,6 +339,174 @@ export function ForcedWordList({
     enforceWindow,
     onStepChange,
   ]);
+
+  const onSingleForceAppliedRef = useRef(onSingleForceApplied);
+  onSingleForceAppliedRef.current = onSingleForceApplied;
+  const singleForceDoneRef = useRef(false);
+
+  // Alternate single-word force engine:
+  // 1) First scroll (demo) never forces.
+  // 2) After demo scroll settles, user can scroll up/down freely.
+  // 3) When user taps/clicks during active scroll to stop it, forces the first fully visible row once.
+  useEffect(() => {
+    const targetWord = (singleForceWord || '').trim();
+    const container = scrollContainerRef.current;
+    if (!container || !targetWord || singleForceDoneRef.current) return;
+
+    const state = {
+      phase: 'demo' as 'demo' | 'armed' | 'done',
+      initialScrollTop: container.scrollTop,
+      demoMoved: false,
+      isTouching: false,
+      lastScrollTime: 0,
+      settleTimer: null as ReturnType<typeof setTimeout> | null,
+      holdTimer: null as ReturnType<typeof setTimeout> | null,
+      downX: 0,
+      downY: 0,
+      isDragging: false,
+      wasScrollingAtDown: false,
+    };
+
+    const clearTimers = () => {
+      if (state.settleTimer) {
+        clearTimeout(state.settleTimer);
+        state.settleTimer = null;
+      }
+      if (state.holdTimer) {
+        clearTimeout(state.holdTimer);
+        state.holdTimer = null;
+      }
+    };
+
+    const applyForceAtTop = () => {
+      if (state.phase !== 'armed' || singleForceDoneRef.current) return;
+      const maxLen = Math.min(streamedCountRef.current, itemsRef.current.length);
+      if (maxLen === 0) return;
+
+      const cRect = container.getBoundingClientRect();
+      const { first } = getVisibleRange();
+      let targetIdx = first;
+
+      // Prefer the first fully visible row so the forced word is cleanly readable at the top
+      const firstEl = rowRefs.current[first];
+      if (firstEl) {
+        const r = firstEl.getBoundingClientRect();
+        if (r.top < cRect.top - 8 && first + 1 < maxLen) {
+          targetIdx = first + 1;
+        }
+      }
+
+      const next = [...itemsRef.current];
+      next[targetIdx] = targetWord;
+      itemsRef.current = next;
+      setItems(next);
+
+      state.phase = 'done';
+      singleForceDoneRef.current = true;
+      clearTimers();
+      onSingleForceAppliedRef.current?.();
+    };
+
+    const scheduleDemoSettle = () => {
+      if (state.phase !== 'demo' || !state.demoMoved) return;
+      if (state.settleTimer) clearTimeout(state.settleTimer);
+      state.settleTimer = setTimeout(() => {
+        if (state.phase === 'demo' && state.demoMoved && !state.isTouching) {
+          state.phase = 'armed';
+        }
+      }, 280);
+    };
+
+    const handleScroll = () => {
+      if (state.phase === 'done' || singleForceDoneRef.current) return;
+      if (streamedCountRef.current < Math.min(count, 35)) return;
+
+      state.lastScrollTime = Date.now();
+
+      if (state.phase === 'demo') {
+        if (Math.abs(container.scrollTop - state.initialScrollTop) >= 40) {
+          state.demoMoved = true;
+        }
+        scheduleDemoSettle();
+      }
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (state.phase === 'done' || singleForceDoneRef.current) return;
+      state.isTouching = true;
+      state.downX = e.clientX;
+      state.downY = e.clientY;
+      state.isDragging = false;
+      state.wasScrollingAtDown =
+        state.lastScrollTime > 0 && Date.now() - state.lastScrollTime < 500;
+
+      if (state.settleTimer) {
+        clearTimeout(state.settleTimer);
+        state.settleTimer = null;
+      }
+
+      if (state.phase === 'armed' && state.wasScrollingAtDown) {
+        if (state.holdTimer) clearTimeout(state.holdTimer);
+        state.holdTimer = setTimeout(() => {
+          if (state.phase === 'armed' && state.isTouching && !state.isDragging) {
+            applyForceAtTop();
+          }
+        }, 160);
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!state.isTouching || state.phase === 'done' || singleForceDoneRef.current) return;
+      const dx = e.clientX - state.downX;
+      const dy = e.clientY - state.downY;
+      if (Math.hypot(dx, dy) >= 10) {
+        state.isDragging = true;
+        if (state.holdTimer) {
+          clearTimeout(state.holdTimer);
+          state.holdTimer = null;
+        }
+      }
+    };
+
+    const handlePointerUp = () => {
+      if (state.phase === 'done' || singleForceDoneRef.current) return;
+      const wasTapToStop =
+        state.phase === 'armed' &&
+        state.wasScrollingAtDown &&
+        !state.isDragging;
+
+      state.isTouching = false;
+      state.wasScrollingAtDown = false;
+      if (state.holdTimer) {
+        clearTimeout(state.holdTimer);
+        state.holdTimer = null;
+      }
+
+      if (wasTapToStop) {
+        applyForceAtTop();
+        return;
+      }
+
+      if (state.phase === 'demo' && state.demoMoved) {
+        scheduleDemoSettle();
+      }
+    };
+
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    container.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    container.addEventListener('pointermove', handlePointerMove, { passive: true });
+    container.addEventListener('pointerup', handlePointerUp, { passive: true });
+    container.addEventListener('pointercancel', handlePointerUp, { passive: true });
+
+    return () => {
+      container.removeEventListener('scroll', handleScroll);
+      container.removeEventListener('pointerdown', handlePointerDown);
+      container.removeEventListener('pointermove', handlePointerMove);
+      container.removeEventListener('pointerup', handlePointerUp);
+      container.removeEventListener('pointercancel', handlePointerUp);
+      clearTimers();
+    };
+  }, [singleForceWord, scrollContainerRef, count, getVisibleRange]);
 
   const visibleSlice = items.slice(0, streamedCount);
 
