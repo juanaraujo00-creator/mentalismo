@@ -1,4 +1,4 @@
-export type ListCategory = 'palavras' | 'filmes' | 'musicas' | 'animais' | 'paises';
+export type ListCategory = 'palavras' | 'filmes' | 'musicas' | 'animais' | 'paises' | 'objetos' | 'famosos';
 
 export type AdvanceMode = 'auto' | 'manual';
 
@@ -21,6 +21,8 @@ export interface MagicConfig {
   showDiscreetCue: boolean;
   /** UI theme */
   theme: ThemeMode;
+  /** Single forced word per list category (used in the alternate logo-toggled mode) */
+  categoryForces: Record<ListCategory, string>;
 }
 
 export interface ChatMessage {
@@ -35,6 +37,8 @@ export interface ChatMessage {
     /** Normalized uppercase ASCII keyword (e.g. "CAVALO"), empty if unforced */
     forceKeyword: string;
     letterPosition: number;
+    /** Single word to force at the top visible row on stop-tap (alternate mode) */
+    singleForceWord?: string;
   };
 }
 
