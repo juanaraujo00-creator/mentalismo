@@ -347,20 +347,28 @@ export function ForcedWordList({
   // Alternate single-word force engine:
   // 1) First scroll (demo) never forces.
   // 2) After demo scroll settles, user can scroll up/down freely.
-  // 3) When user taps/clicks during active scroll to stop it, forces the first fully visible row once.
+  // 3) When user taps/clicks during active scroll to stop it, immediately forces the first
+  //    fully visible row and snaps it cleanly to the top (so no clipped word peeks above it).
+  // 4) The force is only permanently consumed after the forced word remains stopped on screen
+  //    for 1 full second (1000ms). If the user scrolls again or changes direction before 1s,
+  //    it stays armed and quietly restores the old word once offscreen or on the next force.
   useEffect(() => {
     const targetWord = (singleForceWord || '').trim();
     const container = scrollContainerRef.current;
     if (!container || !targetWord || singleForceDoneRef.current) return;
 
     const state = {
-      phase: 'demo' as 'demo' | 'armed' | 'done',
+      phase: 'demo' as 'demo' | 'armed' | 'confirming' | 'done',
       initialScrollTop: container.scrollTop,
       demoMoved: false,
       isTouching: false,
       lastScrollTime: 0,
+      ignoreScrollUntil: 0,
+      forcedAtScrollTop: 0,
       settleTimer: null as ReturnType<typeof setTimeout> | null,
       holdTimer: null as ReturnType<typeof setTimeout> | null,
+      confirmTimer: null as ReturnType<typeof setTimeout> | null,
+      pendingRestore: null as { idx: number; original: string } | null,
       downX: 0,
       downY: 0,
       isDragging: false,
@@ -376,6 +384,39 @@ export function ForcedWordList({
         clearTimeout(state.holdTimer);
         state.holdTimer = null;
       }
+      if (state.confirmTimer) {
+        clearTimeout(state.confirmTimer);
+        state.confirmTimer = null;
+      }
+    };
+
+    const restorePendingIfOffscreen = () => {
+      const pending = state.pendingRestore;
+      if (!pending) return;
+      const el = rowRefs.current[pending.idx];
+      if (!el) return;
+      const cRect = container.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      if (r.bottom < cRect.top - 12 || r.top > cRect.bottom + 12) {
+        const current = itemsRef.current;
+        if (current[pending.idx] !== pending.original) {
+          const next = [...current];
+          next[pending.idx] = pending.original;
+          itemsRef.current = next;
+          setItems(next);
+        }
+        state.pendingRestore = null;
+      }
+    };
+
+    const cancelConfirmAndRearm = () => {
+      if (state.confirmTimer) {
+        clearTimeout(state.confirmTimer);
+        state.confirmTimer = null;
+      }
+      if (state.phase === 'confirming') {
+        state.phase = 'armed';
+      }
     };
 
     const applyForceAtTop = () => {
@@ -384,27 +425,78 @@ export function ForcedWordList({
       if (maxLen === 0) return;
 
       const cRect = container.getBoundingClientRect();
+      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
       const { first } = getVisibleRange();
       let targetIdx = first;
 
-      // Prefer the first fully visible row so the forced word is cleanly readable at the top
+      // Never leave a clipped row peeking above the forced word:
+      // If the first intersecting row is partially clipped at the top, pick the next row
+      // (as long as we have room to snap it cleanly to the very top of the viewport).
       const firstEl = rowRefs.current[first];
       if (firstEl) {
-        const r = firstEl.getBoundingClientRect();
-        if (r.top < cRect.top - 8 && first + 1 < maxLen) {
-          targetIdx = first + 1;
+        const firstRect = firstEl.getBoundingClientRect();
+        if (firstRect.top < cRect.top - 10 && first + 1 < maxLen) {
+          const nextEl = rowRefs.current[first + 1];
+          if (nextEl) {
+            const nextRect = nextEl.getBoundingClientRect();
+            const neededDelta = nextRect.top - cRect.top;
+            if (container.scrollTop + neededDelta <= maxScrollTop + 2) {
+              targetIdx = first + 1;
+            }
+          }
         }
       }
 
-      const next = [...itemsRef.current];
+      const current = itemsRef.current;
+      const next = [...current];
+
+      // Restore any previous unconfirmed forced word before placing the new one
+      let originalAtTarget = next[targetIdx];
+      if (state.pendingRestore) {
+        if (state.pendingRestore.idx === targetIdx) {
+          originalAtTarget = state.pendingRestore.original;
+        } else {
+          next[state.pendingRestore.idx] = state.pendingRestore.original;
+        }
+      }
+
       next[targetIdx] = targetWord;
       itemsRef.current = next;
       setItems(next);
+      state.pendingRestore = { idx: targetIdx, original: originalAtTarget };
 
-      state.phase = 'done';
-      singleForceDoneRef.current = true;
-      clearTimers();
-      onSingleForceAppliedRef.current?.();
+      // Snap the forced row cleanly to the top edge of the scroll viewport (0px cut-off above)
+      const targetEl = rowRefs.current[targetIdx];
+      if (targetEl) {
+        const tRect = targetEl.getBoundingClientRect();
+        const delta = tRect.top - cRect.top;
+        if (Math.abs(delta) > 0.5) {
+          const snappedTop = Math.max(0, Math.min(maxScrollTop, container.scrollTop + delta));
+          state.ignoreScrollUntil = Date.now() + 140;
+          container.scrollTop = snappedTop;
+        }
+      }
+
+      state.forcedAtScrollTop = container.scrollTop;
+      state.phase = 'confirming';
+
+      if (state.holdTimer) {
+        clearTimeout(state.holdTimer);
+        state.holdTimer = null;
+      }
+      if (state.confirmTimer) clearTimeout(state.confirmTimer);
+      state.confirmTimer = setTimeout(() => {
+        if (state.phase !== 'confirming' || singleForceDoneRef.current) return;
+        if (Math.abs(container.scrollTop - state.forcedAtScrollTop) < 12 && !state.isDragging) {
+          state.phase = 'done';
+          singleForceDoneRef.current = true;
+          state.pendingRestore = null;
+          clearTimers();
+          onSingleForceAppliedRef.current?.();
+        } else {
+          cancelConfirmAndRearm();
+        }
+      }, 1000);
     };
 
     const scheduleDemoSettle = () => {
@@ -419,9 +511,20 @@ export function ForcedWordList({
 
     const handleScroll = () => {
       if (state.phase === 'done' || singleForceDoneRef.current) return;
+      if (Date.now() < state.ignoreScrollUntil) return;
       if (streamedCountRef.current < Math.min(count, 35)) return;
 
       state.lastScrollTime = Date.now();
+
+      if (state.phase === 'confirming') {
+        if (Math.abs(container.scrollTop - state.forcedAtScrollTop) >= 12) {
+          cancelConfirmAndRearm();
+        }
+      }
+
+      if (state.phase === 'armed') {
+        restorePendingIfOffscreen();
+      }
 
       if (state.phase === 'demo') {
         if (Math.abs(container.scrollTop - state.initialScrollTop) >= 40) {
@@ -464,6 +567,9 @@ export function ForcedWordList({
         if (state.holdTimer) {
           clearTimeout(state.holdTimer);
           state.holdTimer = null;
+        }
+        if (state.phase === 'confirming') {
+          cancelConfirmAndRearm();
         }
       }
     };
